@@ -222,7 +222,7 @@ class _Asm:
         return out, {k: self.org + v for k, v in labels.items()}
 
 
-def _track_select_patch():
+def _track_select_code(guard=True):
     a = _Asm(TS_CODE)
     # --- load_names: read data\catap.txt into TS_NAMES, split lines into TS_PTRS / TS_COUNT
     a.label('load')
@@ -277,6 +277,9 @@ def _track_select_patch():
     a('60')
     a('803d', 0x46fcb4); a('00'); a.jn(0x85, 'i_out')   # page 0?
     a('803d', 0x46fcb5); a('00'); a.jn(0x85, 'i_out')   # item 0?
+    if guard:   # the language page is page 0 / item 0 too, before the main menu exists
+        a('803d', 0x46fcb8); a('01'); a.jn(0x85, 'i_out')   # main menu built?
+        a('833d', 0x4799c0); a('00'); a.jn(0x84, 'i_out')   # menu item objects exist?
     a('803d', TS_INIT); a('00'); a.j(0x75, 'i_loaded'); a.call_label('load')
     a.label('i_loaded')
     a('8b1d', TS_COUNT); a('83fb02'); a.jn(0x8c, 'i_out')    # ebx = count; < 2 -> out
@@ -298,7 +301,13 @@ def _track_select_patch():
     a('61')
     a('8b0d', 0x46fc5c)                                 # replaced: mov ecx, [0x46fc5c]
     a.jabs(0xe9, 0x4398cd)
-    code, labels = a.assemble()
+    return a.assemble()
+
+
+def _track_select_patch():
+    code, labels = _track_select_code()
+    old, old_labels = _track_select_code(guard=False)     # first release, crashed on the
+    assert old_labels['input'] == labels['input']         # language page
     h = bytes.fromhex
     path = b'data\\catap.txt\x00'
     return [
@@ -306,7 +315,7 @@ def _track_select_patch():
         (0x4398c7, h('8b0d5cfc4600'),
          b'\xe9' + struct.pack('<i', labels['input'] - (0x4398c7 + 5)) + h('90')),
         (TS_PATH, bytes(len(path)), path),
-        (TS_CODE, bytes(len(code)), code),
+        (TS_CODE, bytes(len(code)), code, [old.ljust(len(code), b'\x00')]),
     ]
 
 PATCHES = {
