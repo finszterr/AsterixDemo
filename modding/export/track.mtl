@@ -1,0 +1,44 @@
+newmtl page0
+map_Kd page0.png
+map_d page0.png
+
+newmtl page1
+map_Kd page1.png
+map_d page1.png
+
+newmtl page2
+map_Kd page2.png
+map_d page2.png
+
+newmtl page3
+map_Kd page3.png
+map_d page3.png
+
+newmtl page4
+map_Kd page4.png
+map_d page4.png
+
+newmtl page5
+map_Kd page5.png
+map_d page5.png
+
+newmtl page6
+map_Kd page6.png
+map_d page6.png
+
+newmtl page7
+map_Kd page7.png
+map_d page7.png
+
+newmtl page8
+map_Kd page8.png
+map_d page8.png
+
+newmtl page9
+map_Kd page9.png
+map_d page9.png
+
+newmtl page10
+map_Kd page10.png
+map_d page10.png
+
