@@ -222,7 +222,7 @@ class _Asm:
         return out, {k: self.org + v for k, v in labels.items()}
 
 
-def _track_select_code(guard=True):
+def _track_select_code(guard=True, fixed=True):
     a = _Asm(TS_CODE)
     # --- load_names: read data\catap.txt into TS_NAMES, split lines into TS_PTRS / TS_COUNT
     a.label('load')
@@ -261,7 +261,10 @@ def _track_select_code(guard=True):
     a('803d', TS_INIT); a('00'); a.j(0x75, 't_loaded'); a.call_label('load')
     a.label('t_loaded')
     a('833d', TS_COUNT); a('01'); a.j(0x7e, 't_keep')   # cmp dword [count],1; jle
-    a('89c6'); a('bf', TS_TEXT)                         # mov esi,eax; mov edi,text
+    if fixed:   # load clobbers eax: take GetString's result from the pushad frame
+        a('8b74241c'); a('bf', TS_TEXT)                 # mov esi,[esp+0x1c]; mov edi,text
+    else:
+        a('89c6'); a('bf', TS_TEXT)                     # mov esi,eax (bug); mov edi,text
     a.label('t_c1')
     a('ac'); a('84c0'); a.j(0x74, 't_c1e'); a('aa'); a.j(0xeb, 't_c1')
     a.label('t_c1e')
@@ -304,10 +307,7 @@ def _track_select_code(guard=True):
     return a.assemble()
 
 
-def _track_select_patch():
-    code, labels = _track_select_code()
-    old, old_labels = _track_select_code(guard=False)     # first release, crashed on the
-    assert old_labels['input'] == labels['input']         # language page
+def _track_select_sites(code, labels):
     h = bytes.fromhex
     path = b'data\\catap.txt\x00'
     return [
@@ -315,8 +315,17 @@ def _track_select_patch():
         (0x4398c7, h('8b0d5cfc4600'),
          b'\xe9' + struct.pack('<i', labels['input'] - (0x4398c7 + 5)) + h('90')),
         (TS_PATH, bytes(len(path)), path),
-        (TS_CODE, bytes(len(code)), code, [old.ljust(len(code), b'\x00')]),
+        (TS_CODE, bytes(0x200), code.ljust(0x200, b'\x00')),
     ]
+
+
+def _track_select_patch():
+    sites = _track_select_sites(*_track_select_code())
+    # earlier releases crashed (load clobbered eax in the item text routine); apply upgrades them
+    olds = [_track_select_sites(*_track_select_code(guard=g, fixed=False)) for g in (False, True)]
+    return [site + ([o[i][2] for o in olds if o[i][2] != site[2]],)
+            for i, site in enumerate(sites)]
+
 
 PATCHES = {
     'two_player_without_joystick': [
