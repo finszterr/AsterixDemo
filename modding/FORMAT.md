@@ -178,3 +178,19 @@ Floor normals point up (ny < 0); wall normals point away from the road.
 - `../track_selector.pyw` – picks one of the `../tracks/<name>/` folders (bana.sfp, gate.dat,
   data.cp, map.png), copies it into `data/Catapu` and starts the game. New track:
   `trackgen.py build ... "../tracks/<name>"`.
+
+## Executable patches (`exe_patch.py`)
+
+`py exe_patch.py apply|revert|status <asterixpc.exe>`; every patch checks the original bytes first.
+
+- **Two players without a joystick:** the menus compute the selectable player count as
+  `(joystick count > 0) + 1` (0x437269, 0x439606). Patched to always allow two players. Without a
+  joystick both pads are keyboard pads (pad device GUID in the config at +0x21c / +0x22c is zero).
+- **Keyboard schemes:** three schemes of 14 DirectInput scan codes at 0x473548 + 56*n (up, down,
+  left, right, 4 face buttons, 4 shoulder buttons; P/Space of scheme 0 are start/select for every
+  pad), set up in `inpInit`. Each player picks a scheme 0..2 in CONFIGURE CONTROLS (config word
+  +0x212 + 2*player); `controlSetting1..4` in `var.asc` are read but never used. Patched so two
+  players can share one keyboard: scheme 0 arrows + W/S/A/D (unchanged), scheme 1 arrows +
+  Right Shift / Right Ctrl / Enter / slash, scheme 2 W/S/A/D + Q/E/R/F.
+- Keyboard state: DirectInput buffer at 0x472198 (previous frame 0x472298); pads at 0x472fb0,
+  72 bytes each (type word: 2 = keyboard, 3 = joystick), mapped to button bits at 0x44e175.
