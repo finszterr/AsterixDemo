@@ -196,3 +196,7 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   72 bytes each (type word: 2 = keyboard, 3 = joystick), mapped to button bits at 0x44e175.
 - **Second keyboard pad:** the pad reader skipped player 2 when both pads had the same type, so
   only one keyboard pad got input; that jump (0x44e1c5) is NOPed.
+- **Distinct keyboard schemes:** CONFIGURE CONTROLS (0x430080) changes each player's scheme with
+  that player's own pad, but both started on scheme 0 (arrows), so they always moved together. A
+  routine in the zero tail of .text (0x45f720, hooked at 0x43021c) keeps the two schemes different
+  while both pads are keyboards. String IDs: 0x2800000 + group*0x400 + index in `english.lng`.

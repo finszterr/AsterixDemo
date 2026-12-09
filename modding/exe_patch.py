@@ -29,6 +29,13 @@ second_keyboard_pad
     The pad reader (0x44e175) skips player 2 when its pad type equals player 1's
     (`cmp ax, [esi-0x4c]; je end`), so only one keyboard pad ever got input. The jump is NOPed,
     so both keyboard pads are read, each with its own scheme.
+
+distinct_keyboard_schemes
+    In CONFIGURE CONTROLS both players start on scheme 0 (arrows), so one arrow press changed
+    both settings and they never came apart. The end of the per-player loop (0x43021c) jumps to
+    a routine in the unused tail of .text (0x45f720): when both pads are keyboards and the two
+    schemes are equal, the player who just changed steps once more in the same direction, and
+    with no key pressed player 2 is moved on. The .text VirtualSize is raised to cover it.
 """
 import struct
 import sys
@@ -68,6 +75,16 @@ PATCHES = {
     'second_keyboard_pad': [
         # je 0x44e45e (skip pad if same type as previous pad) -> 6 x nop
         (0x44e1c5, bytes.fromhex('0f8493020000'), bytes.fromhex('909090909090')),
+    ],
+    'distinct_keyboard_schemes': [
+        # .text VirtualSize 0x5e718 -> 0x5f000 (the routine lives in the section's zero tail)
+        (0x400210, bytes.fromhex('18e70500'), bytes.fromhex('00f00500')),
+        # loop end: inc edi; add esi,2; add ebp,0x48 -> jmp 0x45f720; nop; nop
+        (0x43021c, bytes.fromhex('4783c60283c548'), bytes.fromhex('e9fff402009090')),
+        # if both pads are keyboards and schemes are equal: step again (P2 bumped when idle),
+        # then the replaced instructions and jmp 0x430223
+        (0x45f720, bytes(119), bytes.fromhex(
+            '83ff0177666bc7486683b8b02f470002755989fa83f2016bd2486683bab02f47000275478b0d8cfa4600668b043189fa83f201668b9451120200006639d0752b0fbe543c1685d2750a83ff01751dba010000006601d06683f8027e0231c06685c07d0466b80200668904314783c60283c548e98c0afdff')),
     ],
 }
 
