@@ -60,6 +60,11 @@ SCHEMES = [
     [0x11, 0x1f, 0x1e, 0x20, 0x10, 0x12, 0x13, 0x21, 0x2e, 0x2f, 0x2c, 0x2d, 0x19, 0x39],
     [0x48, 0x50, 0x4b, 0x4d, 0x49, 0x52, 0x47, 0x51, 0x4e, 0x9c, 0x4a, 0x37, 0x19, 0x39],
 ]
+# earlier releases of SCHEMES, so an exe patched with them can be upgraded in place
+OLD_SCHEMES = [
+    [[0xc8, 0xd0, 0xcb, 0xcd, 0x36, 0x9d, 0x34, 0x35, 0xc9, 0xd1, 0xc7, 0xcf, 0x19, 0x39]]
+    + SCHEMES[1:],
+]
 TABLE_CODE = 0x45f7a0    # copy routine; the table follows at TABLE_CODE + 0x30
 KEYMAPS = 0x473548
 
@@ -74,11 +79,12 @@ def _scheme_table_patch():
             + h('e9'))                                         # jmp 0x44dae3
     code += struct.pack('<i', 0x44dae3 - (TABLE_CODE + len(code) + 4))
     code = code.ljust(0x30, h('90'))
-    blob = code + b''.join(struct.pack('<14I', *sch) for sch in SCHEMES)
+    def blob(schemes):
+        return code + b''.join(struct.pack('<14I', *sch) for sch in schemes)
     return [
         # end of inpInit: mov eax, 1 -> jmp TABLE_CODE
         (0x44dade, h('b801000000'), h('e9') + struct.pack('<i', TABLE_CODE - (0x44dade + 5))),
-        (TABLE_CODE, bytes(len(blob)), blob),
+        (TABLE_CODE, bytes(len(blob(SCHEMES))), blob(SCHEMES), [blob(o) for o in OLD_SCHEMES]),
     ]
 
 
@@ -165,9 +171,14 @@ PATCHES = {
 }
 
 
-def state(data, va, orig, new):
+def state(data, va, orig, new, older=()):
+    """older: bytes written by earlier versions of this patch; apply upgrades them."""
     cur = bytes(data[va - BASE:va - BASE + len(orig)])
-    return 'original' if cur == orig else 'patched' if cur == new else 'unknown'
+    if cur == orig:
+        return 'original'
+    if cur == new:
+        return 'patched'
+    return 'outdated' if cur in older else 'unknown'
 
 
 def main():
@@ -186,7 +197,7 @@ def main():
         if cmd == 'status':
             print(f'{name}: {"/".join(sorted(states))}')
             continue
-        for va, orig, new in sites:
+        for va, orig, new, *_ in sites:
             data[va - BASE:va - BASE + len(orig)] = new if cmd == 'apply' else orig
         print(f'{name}: {"applied" if cmd == "apply" else "reverted"}')
     if cmd != 'status':
