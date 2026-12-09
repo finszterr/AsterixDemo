@@ -1,0 +1,22 @@
+data\hud\buttons\a.tga 0 1
+data\hud\buttons\b.tga 24 1
+data\hud\buttons\c.tga 48 1
+data\hud\buttons\d.tga 72 1
+data\hud\swordpsx.tga 0 17
+data\hud\swordpsx2.tga 80 17
+data\hud\cursor.tga 0 32
+
+data\hud\day1.tga 52 32
+data\hud\day2.tga 144 32
+data\hud\day3.tga 0 92
+data\hud\day4.tga 92 92
+data\menu\bink.tga 184 92
+data\hud\dayx.tga 0 152
+data\menu\kn_left.tga 92 152
+data\menu\kn_mid.tga 108 152
+data\menu\kn_righ.tga 124 152
+
+data\hud\buttons\up.tga 140 152
+data\hud\buttons\left.tga 160 152
+data\hud\buttons\right.tga 180 152
+data\hud\buttons\down.tga 212 152
