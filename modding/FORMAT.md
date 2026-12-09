@@ -194,3 +194,5 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   Right Shift / Right Ctrl / Enter / slash, scheme 2 W/S/A/D + Q/E/R/F.
 - Keyboard state: DirectInput buffer at 0x472198 (previous frame 0x472298); pads at 0x472fb0,
   72 bytes each (type word: 2 = keyboard, 3 = joystick), mapped to button bits at 0x44e175.
+- **Second keyboard pad:** the pad reader skipped player 2 when both pads had the same type, so
+  only one keyboard pad got input; that jump (0x44e1c5) is NOPed.

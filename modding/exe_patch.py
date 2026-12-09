@@ -24,6 +24,11 @@ keyboard_schemes_for_two_players
       scheme 1  right side: arrows,  Right Shift / Right Ctrl / Enter / slash  (was numpad 8/2/4/6)
       scheme 2  left side:  W/S/A/D, Q / E / R / F                            (was arrows, Z/X/C/V)
     Shoulder buttons stay PgUp/PgDn/Home/End in every scheme.
+
+second_keyboard_pad
+    The pad reader (0x44e175) skips player 2 when its pad type equals player 1's
+    (`cmp ax, [esi-0x4c]; je end`), so only one keyboard pad ever got input. The jump is NOPed,
+    so both keyboard pads are read, each with its own scheme.
 """
 import struct
 import sys
@@ -59,6 +64,10 @@ PATCHES = {
         _key(0x44daaa, 0x4735cc, 0x2d, 0x12),
         _key(0x44dab4, 0x4735d0, 0x2e, 0x13),
         _key(0x44dabe, 0x4735d4, 0x2f, 0x21),
+    ],
+    'second_keyboard_pad': [
+        # je 0x44e45e (skip pad if same type as previous pad) -> 6 x nop
+        (0x44e1c5, bytes.fromhex('0f8493020000'), bytes.fromhex('909090909090')),
     ],
 }
 
