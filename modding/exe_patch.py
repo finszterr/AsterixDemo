@@ -37,7 +37,7 @@ key_labels
 
 track_select
     Track choice in the main menu: left/right on CATAPULT CHASE (page 0, item 0; input hook at
-    0x4398c7) steps through the names in data/catap.txt, the item text becomes
+    0x4398cd) steps through the names in data/catap.txt, the item text becomes
     "CATAPULT CHASE: <NAME>" (GetString hook at 0x43e31b), and the race's three track paths
     (data/catapu/bana.sfp, data.cp, gate.dat) are pointed at data/catapu or data/catap1..9.
     Routines and buffers live at 0x45fa00..0x45fe3c. track_selector.pyw writes the folders and
@@ -222,7 +222,7 @@ class _Asm:
         return out, {k: self.org + v for k, v in labels.items()}
 
 
-def _track_select_code(guard=True, fixed=True):
+def _track_select_code(guard=True, fixed=True, join=True):
     a = _Asm(TS_CODE)
     # --- load_names: read data\catap.txt into TS_NAMES, split lines into TS_PTRS / TS_COUNT
     a.label('load')
@@ -302,29 +302,43 @@ def _track_select_code(guard=True, fixed=True):
     a.jabs(0xe8, 0x43e2e0)                              # rebuild main menu texts
     a.label('i_out')
     a('61')
-    a('8b0d', 0x46fc5c)                                 # replaced: mov ecx, [0x46fc5c]
-    a.jabs(0xe9, 0x4398cd)
+    if join:    # hook at the join every menu frame passes (0x4398c7 only ran with up held)
+        a('68', 0x1000)                                 # replaced: push 0x1000
+        a.jabs(0xe9, 0x4398d2)
+    else:
+        a('8b0d', 0x46fc5c)                             # replaced: mov ecx, [0x46fc5c]
+        a.jabs(0xe9, 0x4398cd)
     return a.assemble()
 
 
-def _track_select_sites(code, labels):
-    h = bytes.fromhex
-    path = b'data\\catap.txt\x00'
-    return [
-        (0x43e31b, h('e8800cfeff'), b'\xe8' + struct.pack('<i', labels['text'] - (0x43e31b + 5))),
-        (0x4398c7, h('8b0d5cfc4600'),
-         b'\xe9' + struct.pack('<i', labels['input'] - (0x4398c7 + 5)) + h('90')),
-        (TS_PATH, bytes(len(path)), path),
-        (TS_CODE, bytes(0x200), code.ljust(0x200, b'\x00')),
-    ]
+TS_PATH_BYTES = b'data\\catap.txt\x00'
 
 
 def _track_select_patch():
-    sites = _track_select_sites(*_track_select_code())
-    # earlier releases crashed (load clobbered eax in the item text routine); apply upgrades them
-    olds = [_track_select_sites(*_track_select_code(guard=g, fixed=False)) for g in (False, True)]
-    return [site + ([o[i][2] for o in olds if o[i][2] != site[2]],)
-            for i, site in enumerate(sites)]
+    h = bytes.fromhex
+    code, labels = _track_select_code()
+    # earlier releases: crashed with catap.txt (load clobbered eax), then hooked 0x4398c7, which
+    # only runs while up is held; apply upgrades them (RETIRED puts 0x4398c7 back)
+    olds = [_track_select_code(guard=g, fixed=f, join=False)
+            for g, f in ((False, False), (True, False), (True, True))]
+    return [
+        (0x43e31b, h('e8800cfeff'), b'\xe8' + struct.pack('<i', labels['text'] - (0x43e31b + 5)),
+         [b'\xe8' + struct.pack('<i', lb['text'] - (0x43e31b + 5)) for _, lb in olds]),
+        (0x4398cd, h('6800100000'), b'\xe9' + struct.pack('<i', labels['input'] - (0x4398cd + 5))),
+        (TS_PATH, bytes(len(TS_PATH_BYTES)), TS_PATH_BYTES),
+        (TS_CODE, bytes(0x200), code.ljust(0x200, b'\x00'),
+         [c.ljust(0x200, b'\x00') for c, _ in olds]),
+    ]
+
+
+def _retired_track_hooks():
+    olds = [_track_select_code(guard=g, fixed=f, join=False)[1]['input']
+            for g, f in ((False, False), (True, False), (True, True))]
+    return [(0x4398c7, bytes.fromhex('8b0d5cfc4600'),
+             b'\xe9' + struct.pack('<i', t - (0x4398c7 + 5)) + b'\x90') for t in sorted(set(olds))]
+
+
+RETIRED += _retired_track_hooks()
 
 
 PATCHES = {
