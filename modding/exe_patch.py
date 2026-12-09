@@ -359,10 +359,16 @@ PATCHES = {
         (0x400210, bytes.fromhex('18e70500'), bytes.fromhex('00f00500')),
         # loop end: inc edi; add esi,2; add ebp,0x48 -> jmp 0x45f720; nop; nop
         (0x43021c, bytes.fromhex('4783c60283c548'), bytes.fromhex('e9fff402009090')),
-        # if both pads are keyboards and schemes are equal: step again (P2 bumped when idle),
+        # with 2 players on the screen, both pads keyboards and equal schemes: step again
+        # (P2 bumped when idle),
         # then the replaced instructions and jmp 0x430223
-        (0x45f720, bytes(119), bytes.fromhex(
-            '83ff0177666bc7486683b8b02f470002755989fa83f2016bd2486683bab02f47000275478b0d8cfa4600668b043189fa83f201668b9451120200006639d0752b0fbe543c1685d2750a83ff01751dba010000006601d06683f8027e0231c06685c07d0466b80200668904314783c60283c548e98c0afdff')),
+        (0x45f720, bytes(127), bytes.fromhex(
+            '66837c2430027c6b83ff0177666bc7486683b8b02f470002755989fa83f2016bd2486683bab02f4700027547'
+            '8b0d8cfa4600668b043189fa83f201668b9451120200006639d0752b0fbe543c1685d2750a83ff01751dba01'
+            '0000006601d06683f8027e0231c06685c07d0466b80200668904314783c60283c548e9840afdff'),
+         # earlier version also ran in 1-player mode, so player 1 could not pick
+         # the idle player 2's scheme
+         [bytes.fromhex('83ff0177666bc7486683b8b02f470002755989fa83f2016bd2486683bab02f47000275478b0d8cfa4600668b043189fa83f201668b9451120200006639d0752b0fbe543c1685d2750a83ff01751dba010000006601d06683f8027e0231c06685c07d0466b80200668904314783c60283c548e98c0afdff') + bytes(8)]),
     ],
 }
 
