@@ -35,6 +35,14 @@ key_labels
     fallback table (numpad digits) at 0x45f880, and the label drawer (0x4269a0 -> 0x45f980) uses
     the key icon for labelled directions; arrow keys and joysticks keep the arrow icons.
 
+track_select
+    Track choice in the main menu: left/right on CATAPULT CHASE (page 0, item 0; input hook at
+    0x4398c7) steps through the names in data\catap.txt, the item text becomes
+    "CATAPULT CHASE: <NAME>" (GetString hook at 0x43e31b), and the race's three track paths
+    (data\catapuana.sfp, data.cp, gate.dat) are pointed at data\catapu or data\catap1..9.
+    Routines and buffers live at 0x45fa00..0x45fe3c. track_selector.pyw writes the folders and
+    catap.txt; without catap.txt the menu is unchanged.
+
 second_keyboard_pad
     The pad reader (0x44e175) skips player 2 when its pad type equals player 1's
     (`cmp ax, [esi-0x4c]; je end`), so only one keyboard pad ever got input. The jump is NOPed,
@@ -146,6 +154,161 @@ def _key_label_patch():
         (ICON_CODE, bytes(len(icon)), icon),
     ]
 
+# In-game track selection for Catapult Chase (main menu, first item).
+# data\catap.txt holds one track name per line: line 0 is the original track in data\catapu,
+# line N (1..9) the track in data\catapN. Left/right on CATAPULT CHASE switches tracks; the item
+# reads "CATAPULT CHASE: <NAME>" and the three track paths (bana.sfp, data.cp, gate.dat) are
+# pointed at the chosen folder. Without catap.txt (or with one line) nothing changes.
+TS_NAMES = 0x45fa00      # file contents (511 bytes + 0)
+TS_PTRS = 0x45fc00       # 10 name pointers
+TS_COUNT = 0x45fc28
+TS_SEL = 0x45fc2c
+TS_INIT = 0x45fc30
+TS_READ = 0x45fc34
+TS_TEXT = 0x45fc40       # menu item text
+TS_PATH = 0x45fc90       # "data\catap.txt"
+TS_CODE = 0x45fca0
+TRACK_PATHS = (0x463c58, 0x463c44, 0x463d64)   # data\catapu\{bana.sfp,data.cp,gate.dat}
+
+
+class _Asm:
+    """Tiny assembler: raw bytes, labels, short/near jumps and calls to absolute addresses."""
+
+    def __init__(self, org):
+        self.org, self.items = org, []
+
+    def __call__(self, hexstr, *dwords):
+        self.items.append(bytes.fromhex(hexstr) + b''.join(struct.pack('<I', d) for d in dwords))
+
+    def label(self, name):
+        self.items.append(('L', name))
+
+    def j(self, op, name):          # short conditional/unconditional jump (op byte)
+        self.items.append(('j', op, name))
+
+    def jn(self, op, name):         # near conditional jump: 0f op rel32 (op 0x80..0x8f)
+        self.items.append(('J', op, name))
+
+    def jabs(self, op, target):     # e8 call / e9 jmp to an absolute address
+        self.items.append(('a', op, target))
+
+    def call_label(self, name):
+        self.items.append(('c', name))
+
+    def assemble(self):
+        size = {'L': 0, 'j': 2, 'J': 6, 'a': 5, 'c': 5}
+        pos, labels = 0, {}
+        for it in self.items:
+            if isinstance(it, bytes):
+                pos += len(it)
+            else:
+                if it[0] == 'L':
+                    labels[it[1]] = pos
+                pos += size[it[0]]
+        out = b''
+        for it in self.items:
+            if isinstance(it, bytes):
+                out += it
+            elif it[0] == 'j':
+                rel = labels[it[2]] - (len(out) + 2)
+                assert -128 <= rel < 128, it
+                out += bytes([it[1], rel & 0xff])
+            elif it[0] == 'J':
+                out += bytes([0x0f, it[1]]) + struct.pack('<i', labels[it[2]] - (len(out) + 6))
+            elif it[0] == 'a':
+                out += bytes([it[1]]) + struct.pack('<i', it[2] - (self.org + len(out) + 5))
+            elif it[0] == 'c':
+                out += b'\xe8' + struct.pack('<i', labels[it[1]] - (len(out) + 5))
+        return out, {k: self.org + v for k, v in labels.items()}
+
+
+def _track_select_patch():
+    a = _Asm(TS_CODE)
+    # --- load_names: read data\catap.txt into TS_NAMES, split lines into TS_PTRS / TS_COUNT
+    a.label('load')
+    a('c605', TS_INIT); a('01')                       # mov byte [init], 1
+    a('6a00'); a('6880000000'); a('6a03'); a('6a00'); a('6a01')
+    a('68', 0x80000000); a('68', TS_PATH)
+    a('ff15', 0x4600bc)                                 # call CreateFileA
+    a('83f8ff'); a.j(0x74, 'load_ret')                  # cmp eax,-1; je
+    a('89c6')                                           # mov esi, eax
+    a('6a00'); a('68', TS_READ); a('68ff010000'); a('68', TS_NAMES); a('56')
+    a('ff15', 0x460070)                                 # call ReadFile
+    a('56'); a('ff15', 0x46006c)                        # push esi; call CloseHandle
+    a('a1', TS_READ)                                    # mov eax, [read]
+    a('c680', TS_NAMES); a('00')                        # mov byte [eax+names], 0
+    a('31c9'); a('bf', TS_NAMES)                        # xor ecx,ecx; mov edi, names
+    a.label('line')
+    a('803f00'); a.j(0x74, 'parsed')                    # cmp byte [edi],0; je
+    a('83f90a'); a.j(0x7d, 'parsed')                    # cmp ecx,10; jge
+    a('893c8d', TS_PTRS); a('41')                       # mov [ecx*4+ptrs], edi; inc ecx
+    a.label('scan')
+    a('8a07'); a('84c0'); a.j(0x74, 'parsed')           # mov al,[edi]; test al,al; je
+    a('3c0d'); a.j(0x74, 'eol'); a('3c0a'); a.j(0x74, 'eol')
+    a('47'); a.j(0xeb, 'scan')
+    a.label('eol')
+    a('c60700'); a('47')                                # mov byte [edi],0; inc edi
+    a('8a07'); a('3c0a'); a.j(0x74, 'eol'); a('3c0d'); a.j(0x74, 'eol')
+    a.j(0xeb, 'line')
+    a.label('parsed')
+    a('890d', TS_COUNT)                                 # mov [count], ecx
+    a.label('load_ret')
+    a('c3')
+    # --- item_text: replaces GetString(0x2802406) for the CATAPULT CHASE menu item
+    a.label('text')
+    a('ff742404'); a.jabs(0xe8, 0x41efa0); a('83c404')  # eax = GetString(id)
+    a('60')                                             # pushad
+    a('803d', TS_INIT); a('00'); a.j(0x75, 't_loaded'); a.call_label('load')
+    a.label('t_loaded')
+    a('833d', TS_COUNT); a('01'); a.j(0x7e, 't_keep')   # cmp dword [count],1; jle
+    a('89c6'); a('bf', TS_TEXT)                         # mov esi,eax; mov edi,text
+    a.label('t_c1')
+    a('ac'); a('84c0'); a.j(0x74, 't_c1e'); a('aa'); a.j(0xeb, 't_c1')
+    a.label('t_c1e')
+    a('b03a'); a('aa'); a('b020'); a('aa')              # ": "
+    a('a1', TS_SEL); a('8b3485', TS_PTRS)               # mov esi, [sel*4+ptrs]
+    a.label('t_c2')
+    a('ac'); a('aa'); a('84c0'); a.j(0x75, 't_c2')
+    a('61'); a('b8', TS_TEXT); a('c3')                  # popad; mov eax, text; ret
+    a.label('t_keep')
+    a('61'); a('c3')
+    # --- input: left/right on main menu (page 0), item 0 (CATAPULT CHASE)
+    a.label('input')
+    a('60')
+    a('803d', 0x46fcb4); a('00'); a.jn(0x85, 'i_out')   # page 0?
+    a('803d', 0x46fcb5); a('00'); a.jn(0x85, 'i_out')   # item 0?
+    a('803d', TS_INIT); a('00'); a.j(0x75, 'i_loaded'); a.call_label('load')
+    a.label('i_loaded')
+    a('8b1d', TS_COUNT); a('83fb02'); a.jn(0x8c, 'i_out')    # ebx = count; < 2 -> out
+    a('6880000000'); a('ff35', 0x46fc5c); a.jabs(0xe8, 0x41fd70); a('83c408')
+    a('84c0'); a.j(0x74, 'i_noleft')
+    a('a1', TS_SEL); a('48'); a.j(0x79, 'i_set'); a('8d43ff'); a.j(0xeb, 'i_set')
+    a.label('i_noleft')
+    a('6a20'); a('ff35', 0x46fc5c); a.jabs(0xe8, 0x41fd70); a('83c408')
+    a('84c0'); a.jn(0x84, 'i_out')
+    a('a1', TS_SEL); a('40'); a('39d8'); a.j(0x7c, 'i_set'); a('31c0')
+    a.label('i_set')
+    a('a3', TS_SEL)
+    a('8d4830'); a('85c0'); a.j(0x75, 'i_digit'); a('b175')  # cl = '0'+sel, or 'u' for 0
+    a.label('i_digit')
+    for p in TRACK_PATHS:
+        a('880d', p + 10)                               # data\catap?\...
+    a.jabs(0xe8, 0x43e2e0)                              # rebuild main menu texts
+    a.label('i_out')
+    a('61')
+    a('8b0d', 0x46fc5c)                                 # replaced: mov ecx, [0x46fc5c]
+    a.jabs(0xe9, 0x4398cd)
+    code, labels = a.assemble()
+    h = bytes.fromhex
+    path = b'data\\catap.txt\x00'
+    return [
+        (0x43e31b, h('e8800cfeff'), b'\xe8' + struct.pack('<i', labels['text'] - (0x43e31b + 5))),
+        (0x4398c7, h('8b0d5cfc4600'),
+         b'\xe9' + struct.pack('<i', labels['input'] - (0x4398c7 + 5)) + h('90')),
+        (TS_PATH, bytes(len(path)), path),
+        (TS_CODE, bytes(len(code)), code),
+    ]
+
 PATCHES = {
     'two_player_without_joystick': [
         # va,       original bytes (call 0x44db70),  patched bytes (mov eax, 1)
@@ -154,6 +317,7 @@ PATCHES = {
     ],
     'keyboard_scheme_table': _scheme_table_patch(),
     'key_labels': _key_label_patch(),
+    'track_select': _track_select_patch(),
     'second_keyboard_pad': [
         # je 0x44e45e (skip pad if same type as previous pad) -> 6 x nop
         (0x44e1c5, bytes.fromhex('0f8493020000'), bytes.fromhex('909090909090')),
