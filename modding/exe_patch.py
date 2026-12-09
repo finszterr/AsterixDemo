@@ -37,9 +37,9 @@ key_labels
 
 track_select
     Track choice in the main menu: left/right on CATAPULT CHASE (page 0, item 0; input hook at
-    0x4398c7) steps through the names in data\catap.txt, the item text becomes
+    0x4398c7) steps through the names in data/catap.txt, the item text becomes
     "CATAPULT CHASE: <NAME>" (GetString hook at 0x43e31b), and the race's three track paths
-    (data\catapuana.sfp, data.cp, gate.dat) are pointed at data\catapu or data\catap1..9.
+    (data/catapu/bana.sfp, data.cp, gate.dat) are pointed at data/catapu or data/catap1..9.
     Routines and buffers live at 0x45fa00..0x45fe3c. track_selector.pyw writes the folders and
     catap.txt; without catap.txt the menu is unchanged.
 

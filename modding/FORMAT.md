@@ -200,7 +200,7 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   were empty and WASD showed arrows. Patched: every button is looked up, numpad keys get labels
   from a table at 0x45f880, and labelled directions are drawn as key icons (0x4269a0 -> 0x45f980).
 - **Track select:** the demo's main menu (builder 0x43e2e0, page 0) lists the events; CATAPULT
-  CHASE is item 0 (event 6). The race loads `data\catapuana.sfp`, `data.cp` and `gate.dat`
+  CHASE is item 0 (event 6). The race loads `data\catapu\bana.sfp`, `data.cp` and `gate.dat`
   (strings at 0x463c58, 0x463c44, 0x463d64, in writable .data). The patch reads `data\catap.txt`
   (line N = name of track N; 0 = `data\catapu`, 1..9 = `data\catapN`), lets left/right on the
   menu item pick a track, shows it in the item text and rewrites the folder character of the
