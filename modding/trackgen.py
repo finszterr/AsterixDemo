@@ -1,0 +1,555 @@
+"""Build a complete new catapult race track from a centre line.
+
+usage:
+  py trackgen.py sample <out.obj>
+        Writes an example CENTERLINE (a closed loop) to start from / edit in Blender.
+
+  py trackgen.py build <centerline.obj> <out_dir> [--road 3000] [--margin 700]
+                       [--step 1500] [--gate-spacing 2500] [--reverse] [--keep-scenery]
+                       [--pit-length 9000] [--pit-width 2400] [--pit-at 0.55] [--no-pit]
+        Writes <out_dir>/bana.sfp, gate.dat, data.cp and map.png. Copy the first three
+        into data/Catapu (or put it in ../tracks/<name> and use ../track_selector.pyw) to play the track.
+
+The CENTERLINE object (OBJ units, 1 unit = 100 game units, Y up; the same space as
+sfp2obj.py's track.obj) is a closed loop drawn as connected edges. Its first vertex is
+the start/finish line; the race runs towards the neighbour that comes first in the file.
+
+What gets built (the original scenery is hidden under the ground unless --keep-scenery):
+  - collision floor: road (surface 11) with a grass strip (surface 12) on both sides
+  - collision walls (surface 20) at the outer edge of the grass strips
+  - a pit lane (repair lane) on the outer side of the loop: a second lane behind a fence,
+    with its own branch of gates like the original repair lanes, and the repair sign
+  - visible road, wooden fences along the walls and a large grass field
+  - gates every --gate-spacing units and the start grid at the first vertex
+The track is flat: the game ignores collision height.
+"""
+import argparse
+import collections
+import math
+import os
+import struct
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import sfp      # noqa: E402
+import gates    # noqa: E402
+
+# texture choices: (page, flags, u0, u1, v0, v1)
+ROAD_TEX = (7, 0, 40, 176, 1, 126)      # sand road with grass edges, repeats along v
+GRASS_TEX = (4, 0, 150, 250, 135, 250)  # plain grass
+FENCE_TEX = (4, 0, 124, 244, 8, 120)    # wooden planks
+ROAD_Y, GRASS_Y = -15, 0                # visible heights (+y is down)
+FENCE_H = 450
+WALL_TOP, WALL_BOTTOM = -1600, 1600     # collision walls reach below the ground
+CELL = 8000                             # grass: cells of CELL, split into NEAR_TILE tiles near the
+NEAR_TILE, FAR_TILE = 2000, 4000        # track and FAR_TILE tiles further away (the original ground
+NEAR_DIST = 12000                       # polygons are ~1700 units; big ones flicker)
+GRASS_BORDER = 30000                    # grass field reaches this far beyond the track
+SHADE = (120, 120, 120)
+PIT_ROUTE = 186                         # route id of the branch gates (as the original repair lane)
+RAMP = 3000                             # length of the pit lane entry / exit widening
+
+
+def sample(path):
+    """A winding loop of about 105000 game units."""
+    pts = []
+    n = 72
+    for k in range(n):
+        t = 2 * math.pi * k / n
+        r = 13000 + 3000 * math.sin(3 * t) + 1200 * math.cos(5 * t)
+        pts.append((r * math.cos(t) * 1.25, r * math.sin(t)))
+
+    # start on the straightest stretch (smallest turning over 6 points behind the start)
+    def turn(i):
+        tot = 0
+        for k in range(i - 6, i + 1):
+            a, b, c = pts[k - 1], pts[k % n], pts[(k + 1) % n]
+            h1 = math.atan2(b[1] - a[1], b[0] - a[0])
+            h2 = math.atan2(c[1] - b[1], c[0] - b[0])
+            tot += abs((h2 - h1 + math.pi) % (2 * math.pi) - math.pi)
+        return tot
+    best = min(range(n), key=turn)
+    pts = pts[best:] + pts[:best]
+    with open(path, 'w') as f:
+        f.write('o CENTERLINE\n')
+        for x, z in pts:
+            f.write(f'v {x/100:.2f} 0 {z/100:.2f}\n')
+        f.write('l ' + ' '.join(str(i + 1) for i in range(n)) + ' 1\n')
+    print(f'{n} points -> {path}')
+
+
+def arc_lengths(pts):
+    s, out = 0.0, []
+    for i in range(len(pts)):
+        out.append(s)
+        s += math.dist(pts[i], pts[(i + 1) % len(pts)])
+    return out, s
+
+
+def signed_area(pts):
+    return sum(pts[i][0]*pts[(i+1) % len(pts)][1] - pts[(i+1) % len(pts)][0]*pts[i][1]
+               for i in range(len(pts))) / 2
+
+
+def pick_pit(centre, length, at):
+    """Start arc length of the straightest window of `length`, preferring fraction `at` of the lap."""
+    s, total = arc_lengths(centre)
+    n = len(centre)
+
+    def heading(i):
+        a, b = centre[i % n], centre[(i + 1) % n]
+        return math.atan2(b[1] - a[1], b[0] - a[0])
+
+    best = None
+    for i in range(n):
+        if not (0.2 * total < s[i] < 0.85 * total - length):
+            continue
+        tot, k = 0, i
+        while k < i + n and s[k % n] + (total if k >= n else 0) < s[i] + length:
+            d = heading(k + 1) - heading(k)
+            tot += abs((d + math.pi) % (2 * math.pi) - math.pi)
+            k += 1
+        cost = tot + 0.3 * abs(s[i] / total - at)
+        if best is None or cost < best[0]:
+            best = (cost, s[i])
+    return best[1] if best else at * total
+
+
+def sections(centre, half_road, half_all, pit=None):
+    """Cross sections. Per centre point a row of 5 x/z points:
+    [wall, road edge, road edge, divider, outer wall]; columns 3/4 are on the pit side and
+    coincide where there is no pit lane. Returns (rows, pit lane width per row, folds)."""
+    n = len(centre)
+    s, total = arc_lengths(centre)
+    rows, extra, folds = [], [], 0
+    side = pit['side'] if pit else 1
+    for i in range(n):
+        p, a, b = centre[i], centre[i - 1], centre[(i + 1) % n]
+        d1 = (p[0] - a[0], p[1] - a[1])
+        d2 = (b[0] - p[0], b[1] - p[1])
+        l1, l2 = math.hypot(*d1), math.hypot(*d2)
+        t = (d1[0]/l1 + d2[0]/l2, d1[1]/l1 + d2[1]/l2)
+        lt = math.hypot(*t)
+        t = (t[0]/lt, t[1]/lt)
+        nrm = (-t[1] * side, t[0] * side)                 # towards the pit side
+        miter = 1 / max(0.5, abs(nrm[0]*-d2[1] + nrm[1]*d2[0]) / l2)
+        e = 0.0
+        if pit:
+            u = (s[i] - pit['s0']) % total
+            L = pit['length'] + 2 * RAMP
+            if u < L:
+                e = pit['width'] * min(1.0, u / RAMP, (L - u) / RAMP)
+        extra.append(e)
+        rows.append([(p[0] + nrm[0]*o*miter, p[1] + nrm[1]*o*miter)
+                     for o in (-half_all, -half_road, half_road, half_all, half_all + e)])
+    for i in range(n):                                    # an edge running backwards = folded curve
+        c = (centre[(i + 1) % n][0] - centre[i][0], centre[(i + 1) % n][1] - centre[i][1])
+        for k in (0, 4):
+            e = (rows[(i + 1) % n][k][0] - rows[i][k][0], rows[(i + 1) % n][k][1] - rows[i][k][1])
+            if e[0]*c[0] + e[1]*c[1] <= 0:
+                folds += 1
+    return rows, extra, folds
+
+
+def area_xz(pts):
+    return sum(pts[i][0]*pts[(i+1) % len(pts)][2] - pts[(i+1) % len(pts)][0]*pts[i][2] for i in range(len(pts)))
+
+
+# ---- 2D convex polygon clipping (x, z tuples) -------------------------------------------
+def area2(p):
+    return sum(p[i][0]*p[(i+1) % len(p)][1] - p[(i+1) % len(p)][0]*p[i][1] for i in range(len(p))) / 2
+
+
+def is_convex(p):
+    sgn = 0
+    for i in range(len(p)):
+        a, b, c = p[i], p[(i+1) % len(p)], p[(i+2) % len(p)]
+        cr = (b[0]-a[0])*(c[1]-b[1]) - (b[1]-a[1])*(c[0]-b[0])
+        if abs(cr) > 1e-6:
+            if sgn and (cr > 0) != (sgn > 0):
+                return False
+            sgn = cr
+    return True
+
+
+def split(poly, a, b):
+    """Split a convex polygon by the line a->b: (left part, right part)."""
+    def side(p):
+        return (b[0]-a[0])*(p[1]-a[1]) - (b[1]-a[1])*(p[0]-a[0])
+    left, right = [], []
+    for i in range(len(poly)):
+        p, q = poly[i], poly[(i+1) % len(poly)]
+        sp, sq = side(p), side(q)
+        if sp >= 0:
+            left.append(p)
+        if sp <= 0:
+            right.append(p)
+        if (sp > 0 and sq < 0) or (sp < 0 and sq > 0):
+            t = sp / (sp - sq)
+            x = (p[0] + (q[0]-p[0])*t, p[1] + (q[1]-p[1])*t)
+            left.append(x)
+            right.append(x)
+    return left, right
+
+
+def subtract(subject, clip):
+    """Convex subject minus convex clip (counter-clockwise) -> list of convex pieces."""
+    pieces, inside = [], subject
+    for i in range(len(clip)):
+        left, right = split(inside, clip[i], clip[(i+1) % len(clip)])
+        if len(right) >= 3 and abs(area2(right)) > 100:
+            pieces.append(right)
+        inside = left
+        if len(inside) < 3 or abs(area2(inside)) < 1:
+            return pieces
+    return pieces
+
+
+def corridor_polys(rows):
+    """The area between the outer walls, as convex counter-clockwise polygons."""
+    out = []
+    n = len(rows)
+    for i in range(n):
+        a, b = rows[i], rows[(i + 1) % n]
+        q = [a[0], a[4], b[4], b[0]]
+        parts = [q] if is_convex(q) else [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]
+        for p in parts:
+            if area2(p) < 0:
+                p = p[::-1]
+            if abs(area2(p)) > 1:
+                out.append(p)
+    return out
+
+
+class MeshBuilder:
+    """Collects quads in world coordinates; emits sfp meshes relative to a node position."""
+
+    def __init__(self):
+        self.verts, self.uvs, self.prims, self.index = [], [], [], {}
+
+    def vid(self, q):
+        key = tuple(int(round(c)) for c in q)
+        if key not in self.index:
+            self.index[key] = len(self.verts)
+            self.verts.append(key)
+        return self.index[key]
+
+    def quad(self, pts, uv, tex, cull=True):
+        """pts/uv: 4 corners in order around. cull=True: face up (ground); False: both sides."""
+        page, fl = tex[0], tex[1]
+        variants = [(pts, uv)]
+        if cull:
+            if area_xz(pts) < 0:
+                variants = [(pts[::-1], uv[::-1])]
+        else:
+            variants.append((pts[::-1], uv[::-1]))
+        for p, u in variants:
+            ids = [self.vid(q) for q in p]
+            order = [0, 1, 3, 2]                          # PS1 quad order
+            self.uvs.append((page, fl, [u[j] for j in order]))
+            self.prims.append(('quad', [ids[j] for j in order], [SHADE] * 4, len(self.uvs) - 1))
+
+    def poly(self, pts, uv, tex):
+        """Flat convex polygon facing up (x, y, z points), as quads/triangles."""
+        if area_xz(pts) < 0:
+            pts, uv = pts[::-1], uv[::-1]
+        ids = [self.vid(q) for q in pts]
+        k = 1
+        while k + 1 < len(pts):
+            if k + 2 < len(pts):                          # quad (0, k, k+1, k+2)
+                sel = [0, k, k + 1, k + 2]
+                order = [0, 1, 3, 2]
+                self.uvs.append((tex[0], tex[1], [uv[sel[j]] for j in order]))
+                self.prims.append(('quad', [ids[sel[j]] for j in order], [SHADE] * 4, len(self.uvs) - 1))
+                k += 2
+            else:
+                sel = [0, k, k + 1]
+                self.uvs.append((tex[0], tex[1], [uv[s] for s in sel] + [uv[sel[-1]]]))
+                self.prims.append(('tri', [ids[s] for s in sel], [SHADE] * 3, len(self.uvs) - 1))
+                k += 1
+
+    def encode(self):
+        xs = [v[0] for v in self.verts]
+        zs = [v[2] for v in self.verts]
+        pos = ((min(xs) + max(xs)) // 2, 0, (min(zs) + max(zs)) // 2)
+        local = [(x - pos[0], y - pos[1], z - pos[2]) for x, y, z in self.verts]
+        if any(abs(c) > 32000 for v in local for c in v):
+            raise ValueError('mesh too large for 16-bit coordinates')
+        return pos, sfp.encode_mesh(local, self.uvs, self.prims)
+
+
+def build_visual(rows, extra, pit_full):
+    meshes = []
+    n = len(rows)
+    chunk = 20
+    _, _, u0, u1, v0, v1 = ROAD_TEX
+    um, vm = (u0 + u1) // 2, (v0 + v1) // 2
+    _, _, fu0, fu1, fv0, fv1 = FENCE_TEX
+
+    def road(mb, a, b, k0, k1, va, vb, ua, ub):
+        mb.quad([(a[k0][0], ROAD_Y, a[k0][1]), (a[k1][0], ROAD_Y, a[k1][1]),
+                 (b[k1][0], ROAD_Y, b[k1][1]), (b[k0][0], ROAD_Y, b[k0][1])],
+                [(ua, va), (ub, va), (ub, vb), (ua, vb)], ROAD_TEX)
+
+    def fence(mb, a, b, k):
+        mb.quad([(a[k][0], GRASS_Y, a[k][1]), (b[k][0], GRASS_Y, b[k][1]),
+                 (b[k][0], GRASS_Y - FENCE_H, b[k][1]), (a[k][0], GRASS_Y - FENCE_H, a[k][1])],
+                [(fu0, fv1), (fu1, fv1), (fu1, fv0), (fu0, fv0)], FENCE_TEX, cull=False)
+
+    for c0 in range(0, n, chunk):
+        mb = MeshBuilder()
+        for i in range(c0, min(c0 + chunk, n)):
+            j = (i + 1) % n
+            a, b = rows[i], rows[j]
+            va, vb = (v0, vm) if i % 2 == 0 else (vm, v1)
+            # main road in two halves across (keeps the polygons small)
+            ma = ((a[1][0] + a[2][0]) / 2, (a[1][1] + a[2][1]) / 2)
+            mbp = ((b[1][0] + b[2][0]) / 2, (b[1][1] + b[2][1]) / 2)
+            road(mb, [a[1], ma], [b[1], mbp], 0, 1, va, vb, u0, um)
+            road(mb, [ma, a[2]], [mbp, b[2]], 0, 1, va, vb, um, u1)
+            # grass strips between the road and the walls (the grass field leaves the corridor out)
+            _, _, gu0, gu1, gv0, gv1 = GRASS_TEX
+            for k in (0, 2):
+                mb.quad([(a[k][0], ROAD_Y, a[k][1]), (a[k+1][0], ROAD_Y, a[k+1][1]),
+                         (b[k+1][0], ROAD_Y, b[k+1][1]), (b[k][0], ROAD_Y, b[k][1])],
+                        [(gu0, gv0), (gu0 + 30, gv0), (gu0 + 30, gv1), (gu0, gv1)], GRASS_TEX)
+            if extra[i] > 0 or extra[j] > 0:                # pit lane
+                road(mb, a, b, 3, 4, va, vb, u0, u1)
+            fence(mb, a, b, 0)
+            fence(mb, a, b, 4)
+            if pit_full[i] and pit_full[j]:
+                fence(mb, a, b, 3)
+        meshes.append(mb)
+    # grass field: CELL cells, finer tiles near the track
+    pts = [q for r in rows for q in (r[0], r[4])]
+    xs, zs = [q[0] for q in pts], [q[1] for q in pts]
+    x0 = math.floor((min(xs) - GRASS_BORDER) / CELL) * CELL
+    z0 = math.floor((min(zs) - GRASS_BORDER) / CELL) * CELL
+    nx = math.ceil((max(xs) + GRASS_BORDER - x0) / CELL)
+    nz = math.ceil((max(zs) + GRASS_BORDER - z0) / CELL)
+    samples = [r[2] for r in rows]
+    _, _, gu0, gu1, gv0, gv1 = GRASS_TEX
+    # corridor polygons by CELL, so that each tile is only clipped against nearby ones
+    clips = collections.defaultdict(list)
+    for poly in corridor_polys(rows):
+        px, pz = [q[0] for q in poly], [q[1] for q in poly]
+        for ix in range(math.floor((min(px) - x0) / CELL), math.floor((max(px) - x0) / CELL) + 1):
+            for iz in range(math.floor((min(pz) - z0) / CELL), math.floor((max(pz) - z0) / CELL) + 1):
+                clips[(ix, iz)].append(poly)
+
+    def overlaps(a, b):
+        return not (max(p[0] for p in a) <= min(p[0] for p in b) or max(p[0] for p in b) <= min(p[0] for p in a) or
+                    max(p[1] for p in a) <= min(p[1] for p in b) or max(p[1] for p in b) <= min(p[1] for p in a))
+
+    block = 2
+    for bx in range(0, nx, block):
+        for bz in range(0, nz, block):
+            mb = MeshBuilder()
+            for ix in range(bx, min(bx + block, nx)):
+                for iz in range(bz, min(bz + block, nz)):
+                    cx, cz = x0 + ix*CELL, z0 + iz*CELL
+                    near = min(math.dist((cx + CELL/2, cz + CELL/2), q) for q in samples) < NEAR_DIST + CELL * 0.71
+                    t = NEAR_TILE if near else FAR_TILE
+                    for x in range(cx, cx + CELL, t):
+                        for z in range(cz, cz + CELL, t):
+                            pieces = [[(x, z), (x + t, z), (x + t, z + t), (x, z + t)]]
+                            for clip in clips.get((ix, iz), []):
+                                if overlaps(pieces[0] if len(pieces) == 1 else [p for pc in pieces for p in pc], clip):
+                                    pieces = [r for pc in pieces for r in subtract(pc, clip)]
+                                if not pieces:
+                                    break
+                            for pc in pieces:
+                                uv = [(round(gu0 + (px - x) / t * (gu1 - gu0)), round(gv0 + (pz - z) / t * (gv1 - gv0)))
+                                      for px, pz in pc]
+                                mb.poly([(px, GRASS_Y, pz) for px, pz in pc], uv, GRASS_TEX)
+            meshes.append(mb)
+    return meshes
+
+
+def build_physics(d, rows, extra, pit_full):
+    _, _, G = sfp.material_table(d)
+    _, scene_end = sfp.scene_nodes(d, G)
+    chunk = sfp.find_physics(d, scene_end)
+    ph = sfp.read_physics(d, chunk)
+    f7 = collections.defaultdict(collections.Counter)
+    for t in ph['tris']:
+        f7[t[6]][t[7]] += 1
+    f7 = {s: c.most_common(1)[0][0] for s, c in f7.items()}
+
+    verts, tris, index = [], [], {}
+
+    def vid(x, y, z):
+        key = (int(round(x)), int(y), int(round(z)))
+        if key not in index:
+            index[key] = len(verts)
+            verts.append(list(key))
+        return index[key]
+
+    def face(pts, surf, want):
+        """want: 'up' for floors, or an outward x/z vector for walls."""
+        idx = []
+        for q in pts:
+            v = vid(*q)
+            if v not in idx:
+                idx.append(v)
+        if len(idx) < 3:
+            return
+        for flip in (False, True):
+            ids = idx[::-1] if flip else idx
+            new = [[0, 0, 0, *tri, surf, f7.get(surf, f7[12]), 0, *edges]
+                   for tri, edges in sfp.physics_triangles(ids)]
+            nx, ny, nz = sfp.tri_normal(verts, new[0])
+            ok = ny < 0 if want == 'up' else nx*want[0] + nz*want[1] > 0
+            if ok:
+                tris.extend(new)
+                return
+        raise ValueError('degenerate face')
+
+    def wall(a, b, k, out):
+        face([(a[k][0], WALL_BOTTOM, a[k][1]), (b[k][0], WALL_BOTTOM, b[k][1]),
+              (b[k][0], WALL_TOP, b[k][1]), (a[k][0], WALL_TOP, a[k][1])], 20, out)
+
+    n = len(rows)
+    for i in range(n):
+        j = (i + 1) % n
+        a, b = rows[i], rows[j]
+        for k, surf in ((0, 12), (1, 11), (2, 12), (3, 11)):
+            if k == 3 and extra[i] == 0 and extra[j] == 0:
+                continue
+            face([(a[k][0], 0, a[k][1]), (a[k+1][0], 0, a[k+1][1]),
+                  (b[k+1][0], 0, b[k+1][1]), (b[k][0], 0, b[k][1])], surf, 'up')
+        out0 = (a[0][0] - a[1][0], a[0][1] - a[1][1])
+        out4 = (a[3][0] - a[2][0], a[3][1] - a[2][1])
+        wall(a, b, 0, out0)
+        wall(a, b, 4, out4)
+        if pit_full[i] and pit_full[j]:                  # divider between road and pit lane: both sides
+            wall(a, b, 3, out4)
+            wall(a, b, 3, (-out4[0], -out4[1]))
+    ph['verts'], ph['tris'] = verts, tris
+    new_chunk = sfp.write_physics(ph, rebuild_tree=True)
+    old_size = struct.unpack_from('<I', d, chunk)[0]
+    if chunk + old_size != len(d):
+        raise ValueError('physics chunk is not the last chunk')
+    out = bytearray(d[:chunk] + new_chunk)
+    struct.pack_into('<I', out, 0, len(out))
+    struct.pack_into('<I', out, G - 16, len(out) - (G - 16))
+    print(f'physics: {len(verts)} vertices, {len(tris)} triangles')
+    return bytes(out)
+
+
+def place_nodes(d, hide=True, sign=None):
+    """Hide the original scenery under the ground; put the repair sign at `sign` (x, z)."""
+    d = bytearray(d)
+    _, _, G = sfp.material_table(bytes(d))
+    nodes, _ = sfp.scene_nodes(bytes(d), G)
+    hidden = 0
+    for n in nodes:
+        x, y, z = n['pos']
+        if hide and n['kind'] == 7 and n['name'].startswith('GFS_') and n['name'] != 'GFS_PHYSIC1':
+            struct.pack_into('<iii', d, n['offset'] + 8, x, y + 100000, z)
+            hidden += 1
+        elif n['name'] == 'GFX_SKYLT1' and sign:
+            struct.pack_into('<iii', d, n['offset'] + 8, round(sign[0]), y, round(sign[1]))
+        elif n['name'] in ('GFX_SKYLT1', 'GFX_SKYLT2') and hide:
+            struct.pack_into('<iii', d, n['offset'] + 8, x, y + 100000, z)
+    if hidden:
+        print(f'{hidden} original scenery nodes moved under the ground')
+    return bytes(d)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    s = sub.add_parser('sample')
+    s.add_argument('out_obj')
+    b = sub.add_parser('build')
+    b.add_argument('obj')
+    b.add_argument('out_dir')
+    b.add_argument('--road', type=float, default=3000, help='road width')
+    b.add_argument('--margin', type=float, default=700, help='grass strip between road and wall')
+    b.add_argument('--step', type=float, default=1500, help='length of one road segment')
+    b.add_argument('--gate-spacing', type=float, default=2500)
+    b.add_argument('--reverse', action='store_true')
+    b.add_argument('--keep-scenery', action='store_true')
+    b.add_argument('--no-pit', action='store_true')
+    b.add_argument('--pit-length', type=float, default=9000, help='length of the separated pit lane')
+    b.add_argument('--pit-width', type=float, default=2400)
+    b.add_argument('--pit-at', type=float, default=0.55, help='preferred place, fraction of the lap')
+    b.add_argument('--template', default=os.path.join(HERE, 'bana_original.sfp'))
+    a = ap.parse_args()
+    if a.cmd == 'sample':
+        sample(a.out_obj)
+        return
+
+    loop = gates.read_centerline(a.obj)
+    if a.reverse:
+        loop = [loop[0]] + loop[:0:-1]
+    centre = gates.resample(loop, a.step)
+    half_road, half_all = a.road / 2, a.road / 2 + a.margin
+    s_arc, total = arc_lengths(centre)
+
+    pit = None
+    if not a.no_pit:
+        # outer side of the loop: right of the driving direction when the loop turns left
+        side = -1 if signed_area(centre) > 0 else 1
+        pit = dict(side=side, width=a.pit_width, length=a.pit_length,
+                   s0=pick_pit(centre, a.pit_length + 2 * RAMP, a.pit_at))
+    rows, extra, folds = sections(centre, half_road, half_all, pit)
+    if folds:
+        print(f'WARNING: {folds} wall edges fold back - a curve is too tight for the track width; '
+              f'widen the curve, narrow --road/--margin or move the pit lane (--pit-at)')
+    pit_full = [pit is not None and e >= pit['width'] - 1 for e in extra]
+
+    sign = None
+    if pit:
+        i0 = min(range(len(centre)), key=lambda i: abs(s_arc[i] - pit['s0'])) - 1
+        r0 = rows[i0]
+        o = (r0[3][0] - r0[2][0], r0[3][1] - r0[2][1])
+        lo = math.hypot(*o)
+        sign = (r0[4][0] + o[0] / lo * 900, r0[4][1] + o[1] / lo * 900)
+
+    d = open(a.template, 'rb').read()
+    d = place_nodes(d, hide=not a.keep_scenery, sign=sign)
+    d = build_physics(d, rows, extra, pit_full)
+    meshes = build_visual(rows, extra, pit_full)
+    items = [(f'GFS_NEW{k}',) + mb.encode() for k, mb in enumerate(meshes)]
+    d = sfp.add_scene_meshes(d, items)
+    print(f'{len(items)} new visible meshes, {sum(len(m.prims) for m in meshes)} polygons')
+
+    os.makedirs(a.out_dir, exist_ok=True)
+    open(os.path.join(a.out_dir, 'bana.sfp'), 'wb').write(d)
+
+    gcentre = gates.resample(loop, a.gate_spacing)
+    pit_gates = None
+    if pit:
+        # no main gate on the pit entry: a car heading into the pit lane would cross it and
+        # be put back on the main route (the original branches split right after the branch gate)
+        g_arc, _ = arc_lengths(gcentre)
+        gcentre = [c for c, sg in zip(gcentre, g_arc)
+                   if not (pit['s0'] < sg < pit['s0'] + RAMP + a.gate_spacing / 2)]
+        g_arc, _ = arc_lengths(gcentre)
+        full = [i for i, f in enumerate(pit_full) if f]
+        step_n = max(1, round(a.gate_spacing / (total / len(centre))))
+        idx = full[step_n // 2::step_n] or full[len(full) // 2:len(full) // 2 + 1]
+        pts = [((rows[i][3][0] + rows[i][4][0]) / 2, (rows[i][3][1] + rows[i][4][1]) / 2) for i in idx]
+        A = max((k for k, sg in enumerate(g_arc) if sg <= pit['s0']), default=0)
+        B = min((k for k, sg in enumerate(g_arc) if sg >= pit['s0'] + pit['length'] + 2 * RAMP), default=0)
+        pit_gates = dict(points=pts, width=a.pit_width - 200, after=A, rejoin=B,
+                         route=PIT_ROUTE, repair=len(pts) // 2)
+        print(f'pit lane: {pit["length"]:.0f} units at {pit["s0"]/total:.0%} of the lap, '
+              f'{len(pts)} gates, branches off after gate {A}, rejoins at gate {B}')
+    gb = gates.make_gates(gcentre, 2 * half_all - 200, pit_gates)
+    open(os.path.join(a.out_dir, 'gate.dat'), 'wb').write(gb)
+    old = gates.gate_frame(gates.read_gates(os.path.join(HERE, 'gate_original.dat'))[0])
+    new = gates.gate_frame(gates.read_gates(os.path.join(a.out_dir, 'gate.dat'))[0])
+    cp = gates.move_start_grid(open(os.path.join(HERE, 'data_original.cp'), 'rb').read(), old, new)
+    open(os.path.join(a.out_dir, 'data.cp'), 'wb').write(cp)
+    gates.draw_map(os.path.join(a.out_dir, 'bana.sfp'), os.path.join(a.out_dir, 'gate.dat'),
+                   os.path.join(a.out_dir, 'data.cp'), os.path.join(a.out_dir, 'map.png'))
+    lap = struct.unpack_from('<h', gb, 1 + 48)[0] * 16
+    print(f'{len(gcentre)} main gates, lap {lap} -> {a.out_dir}')
+
+
+if __name__ == '__main__':
+    main()

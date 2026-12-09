@@ -42,3 +42,31 @@ newmtl page10
 map_Kd page10.png
 map_d page10.png
 
+newmtl surf11
+Kd 0.6 0.5 0.2
+d 0.5
+
+newmtl surf12
+Kd 0.8 0.6 0.3
+d 0.5
+
+newmtl surf13
+Kd 0.2 0.4 0.9
+d 0.5
+
+newmtl surf14
+Kd 0.3 0.7 0.3
+d 0.5
+
+newmtl surf15
+Kd 0.5 0.3 0.1
+d 0.5
+
+newmtl surf16
+Kd 0.1 0.6 0.6
+d 0.5
+
+newmtl wall
+Kd 0.9 0.1 0.1
+d 0.5
+

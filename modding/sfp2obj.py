@@ -20,6 +20,10 @@ for i, p in enumerate(pages):
 with open(f'{out}/track.mtl', 'w') as m:
     for i in range(npages):
         m.write(f'newmtl page{i}\nmap_Kd page{i}.png\nmap_d page{i}.png\n\n')
+    # ground-collision surface types (PHYSICS object); the colours are only for viewing
+    for code, rgb in ((11, '0.6 0.5 0.2'), (12, '0.8 0.6 0.3'), (13, '0.2 0.4 0.9'), (14, '0.3 0.7 0.3'),
+                      (15, '0.5 0.3 0.1'), (16, '0.1 0.6 0.6'), (20, '0.9 0.1 0.1')):
+        m.write(f'newmtl {sfp.SURFACE_NAMES[code]}\nKd {rgb}\nd 0.5\n\n')
 
 nodes, _ = sfp.scene_nodes(d, G)
 obj = open(f'{out}/track.obj', 'w')
@@ -59,6 +63,20 @@ for n in nodes:
                       tuple(int(min(255, c)) for c in col * shade)))
     vb += len(V)
     tb += len(UV) * 4
+
+# ground collision mesh, world coordinates
+_, scene_end = sfp.scene_nodes(d, G)
+ph = sfp.read_physics(d, sfp.find_physics(d, scene_end))
+obj.write('o PHYSICS\n')
+for x, y, z in ph['verts']:
+    obj.write(f'v {x/100:.3f} {-y/100:.3f} {z/100:.3f}\n')
+cur = None
+for kind, idx, surf in sfp.physics_faces(ph['tris']):
+    mat = sfp.SURFACE_NAMES.get(surf, f'surf{surf}')
+    if mat != cur:
+        obj.write(f'usemtl {mat}\n')
+        cur = mat
+    obj.write('f ' + ' '.join(str(vb + i) for i in idx) + '\n')
 obj.close()
 
 xs = [p[0] for t in polys for p in t[1]]
