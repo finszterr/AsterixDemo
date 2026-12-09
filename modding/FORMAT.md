@@ -192,9 +192,13 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   0..2 in CONFIGURE CONTROLS (config word +0x212 + 2*player); `controlSetting1..4` in `var.asc`
   are read but never used. Originally all three moved with the arrows. The patch copies a new
   table (`SCHEMES` in `exe_patch.py`) at the end of inpInit, so every scheme has its own keys:
-  0 arrows + RCtrl/RShift/./-, 1 WASD + E/Q/R/F, 2 numpad 8/4/2/6 + num0/num9/num7/num3.
+  0 arrows + K/I/L/O, 1 WASD + E/Q/R/F, 2 numpad 8/4/2/6 + num0/num9/num7/num3.
   Menus: cross confirms, triangle goes back; the pause menu belongs to player 1 (pad 0 is checked
   first for start). Enter/Space and Esc/Backspace also confirm/go back while `[0x4735f4]` is 1 or 2.
+- **Key labels:** key icons show one character from keyLabel (0x44e490, ToAsciiEx of the scan
+  code). It only looked at the face buttons and had labels for numpad 8/2/4/6 only, so other keys
+  were empty and WASD showed arrows. Patched: every button is looked up, numpad keys get labels
+  from a table at 0x45f880, and labelled directions are drawn as key icons (0x4269a0 -> 0x45f980).
 - Keyboard state: DirectInput buffer at 0x472198 (previous frame 0x472298); pads at 0x472fb0,
   72 bytes each (type word: 2 = keyboard, 3 = joystick), mapped to button bits at 0x44e175.
 - **Second keyboard pad:** the pad reader skipped player 2 when both pads had the same type, so

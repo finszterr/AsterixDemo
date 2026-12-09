@@ -21,12 +21,19 @@ keyboard_scheme_table
     (config word 0x212 + 2*player). Originally all three move with the arrow keys, so two players
     cannot share a keyboard. The end of inpInit (0x44dade) jumps to a routine at 0x45f7a0 that
     copies SCHEMES below over the table, so every scheme has its own keys:
-      0  arrows   cross RCtrl, triangle RShift, square . , circle -   shoulders PgUp PgDn Home End
+      0  arrows   cross K, triangle I, square L, circle O             shoulders PgUp PgDn Home End
       1  W A S D  cross E, triangle Q, square R, circle F             shoulders C V Z X
       2  numpad 8 4 2 6  cross num0, triangle num9, square num7, circle num3,
                          shoulders num+ numEnter num- num*
     Cross confirms and triangle goes back in menus (pause menu: the player who pressed P).
     Enter/Space and Esc/Backspace also confirm/go back while the game sets the menu flag.
+
+key_labels
+    Key icons show one character from keyLabel (0x44e490), which only looked up the four face
+    buttons and fell back to a numpad 8/2/4/6 table, so most keys were drawn as empty icons and
+    WASD directions as arrows. Patched: labels for every button of the scheme, a 256-entry
+    fallback table (numpad digits) at 0x45f880, and the label drawer (0x4269a0 -> 0x45f980) uses
+    the key icon for labelled directions; arrow keys and joysticks keep the arrow icons.
 
 second_keyboard_pad
     The pad reader (0x44e175) skips player 2 when its pad type equals player 1's
@@ -49,7 +56,7 @@ BASE = 0x400000          # image base; .text file offset == RVA for this exe
 # scan codes per scheme: up, down, left, right, triangle, cross, square, circle,
 #                        R1, R2, L1, L2, start, select
 SCHEMES = [
-    [0xc8, 0xd0, 0xcb, 0xcd, 0x36, 0x9d, 0x34, 0x35, 0xc9, 0xd1, 0xc7, 0xcf, 0x19, 0x39],
+    [0xc8, 0xd0, 0xcb, 0xcd, 0x17, 0x25, 0x26, 0x18, 0xc9, 0xd1, 0xc7, 0xcf, 0x19, 0x39],
     [0x11, 0x1f, 0x1e, 0x20, 0x10, 0x12, 0x13, 0x21, 0x2e, 0x2f, 0x2c, 0x2d, 0x19, 0x39],
     [0x48, 0x50, 0x4b, 0x4d, 0x49, 0x52, 0x47, 0x51, 0x4e, 0x9c, 0x4a, 0x37, 0x19, 0x39],
 ]
@@ -88,6 +95,51 @@ _OLD_SCHEME_EDITS = [
 RETIRED = [(va, bytes.fromhex('c705') + struct.pack('<II', a, o),
             bytes.fromhex('c705') + struct.pack('<II', a, n)) for va, a, o, n in _OLD_SCHEME_EDITS]
 
+# Key labels (characters drawn on the keyboard key icon) for scan codes that ToAsciiEx cannot
+# translate, e.g. the numpad with Num Lock off.
+LABEL_TABLE = 0x45f880
+LABELS = {0x47: '7', 0x48: '8', 0x49: '9', 0x4a: '-', 0x4b: '4', 0x4c: '5', 0x4d: '6',
+          0x4e: '+', 0x4f: '1', 0x50: '2', 0x51: '3', 0x52: '0', 0x53: '.', 0x37: '*'}
+ICON_CODE = 0x45f980
+
+
+def _key_label_patch():
+    h = bytes.fromhex
+    table = bytearray(256)
+    for sc, ch in LABELS.items():
+        table[sc] = ord(ch)
+    # keyLabel(pad, button), keyboard path: scan code of any button 0..11 of the pad's scheme
+    # (originally only the four face buttons):  esi = keymaps[(scheme * 14 + button) * 4]
+    lookup = (h('8b4c2410')                         # mov ecx, [esp+0x10]   button
+              + h('8d14c500000000') + h('29c2')     # lea edx, [eax*8]; sub edx, eax  (7*scheme)
+              + h('8d1451')                         # lea edx, [ecx + edx*2]  (14*scheme + button)
+              + h('8b349548354700'))                # mov esi, [edx*4 + 0x473548]
+    lookup += h('e9') + struct.pack('<i', 0x44e552 - (0x44e4f9 + len(lookup) + 5))
+    lookup = lookup.ljust(0x44e552 - 0x44e4f9, h('90'))
+    # fallback when ToAsciiEx fails: LABELS table instead of the numpad 8/2/4/6 jump table
+    fallback = (h('0fb686') + struct.pack('<I', LABEL_TABLE)   # movzx eax, byte [esi+table]
+                + h('84c0') + h('7502') + h('b020')           # test al,al; jnz +2; mov al,' '
+                + h('5e5bc3'))                                # pop esi; pop ebx; ret
+    fallback = fallback.ljust(0x44e5c7 - 0x44e5a4, h('90'))
+    # icon choice in the label drawer: a direction with a label gets the key icon too (WASD,
+    # numpad); unlabelled directions (arrow keys, joystick) keep their arrow icons
+    icon = (h('83ff04') + h('7d07')                 # cmp edi, 4; jge kb
+            + h('807c241220') + h('740a')           # cmp byte [esp+0x12], ' '; je skip
+            + h('83ff07') + h('7f05'))              # kb: cmp edi, 7; jg skip
+    icon += h('e9') + struct.pack('<i', 0x4269b2 - (ICON_CODE + len(icon) + 5))
+    icon += h('e9') + struct.pack('<i', 0x426a46 - (ICON_CODE + len(icon) + 5))   # skip
+    hook = h('e9') + struct.pack('<i', ICON_CODE - (0x4269a0 + 5)) + h('90') * 13
+    return [
+        (0x44e4f9, h('8b4c241083c1fc83f903774dff248d04e644008d14c5000000002bd08b34d558354700'
+                     'eb348d0cc5000000002bc88b34cd5c354700eb228d14c5000000002bd08b34d560354700'
+                     'eb108d0cc5000000002bc88b34cd64354700'), lookup),
+        (0x44e5a4, h('8d46b883f8087752ff248514e644005eb0385bc35eb0325bc35eb0345bc35eb0365bc3'),
+         fallback),
+        (0x4269a0, h('83ff040f8c9d00000083ff070f8f94000000'), hook),
+        (LABEL_TABLE, bytes(256), bytes(table)),
+        (ICON_CODE, bytes(len(icon)), icon),
+    ]
+
 PATCHES = {
     'two_player_without_joystick': [
         # va,       original bytes (call 0x44db70),  patched bytes (mov eax, 1)
@@ -95,6 +147,7 @@ PATCHES = {
         (0x439606, bytes.fromhex('e865450100'), bytes.fromhex('b801000000')),
     ],
     'keyboard_scheme_table': _scheme_table_patch(),
+    'key_labels': _key_label_patch(),
     'second_keyboard_pad': [
         # je 0x44e45e (skip pad if same type as previous pad) -> 6 x nop
         (0x44e1c5, bytes.fromhex('0f8493020000'), bytes.fromhex('909090909090')),
