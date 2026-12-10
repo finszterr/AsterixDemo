@@ -3,11 +3,12 @@
 The left player is shown on the left display, the right player on the right one, each like the
 1-player game. Needs the dual_screen patch (py modding/exe_patch.py apply asterixpc.exe).
 
-With two displays the game is started in a borderless dgVoodoo window (dgVoodoo.conf is switched
-to windowed while the game loads, then put back), which this script keeps on the main display
-and stretches over the whole desktop (both displays) while a 2-player race with side by side
-views runs. It also enables the patch in the game's memory. With one display it only starts the
-game. What it does is written to play_dual_screen.log.
+With two displays the game is started in a borderless dgVoodoo window on the main display
+(dgVoodoo.conf is switched to windowed while the game loads, then put back) and the patch is
+enabled in the game's memory. While a 2-player race with side by side views runs, a window on
+each display shows one half of the game window, stretched to the display, as a live DWM
+thumbnail; these windows never take the focus, so the keyboard still goes to the game.
+With one display it only starts the game. What it does is written to play_dual_screen.log.
 Start it with a double click, or:  pyw play_dual_screen.pyw
 """
 import ctypes
@@ -74,10 +75,94 @@ def monitors():
     return sorted(found, key=lambda m: not m[4])
 
 
-def union(a, b):
-    left, top = min(a[0], b[0]), min(a[1], b[1])
-    right, bottom = max(a[0] + a[2], b[0] + b[2]), max(a[1] + a[3], b[1] + b[3])
-    return left, top, right - left, bottom - top
+class DWM_THUMBNAIL_PROPERTIES(ctypes.Structure):
+    _fields_ = [('dwFlags', wintypes.DWORD), ('rcDestination', wintypes.RECT),
+                ('rcSource', wintypes.RECT), ('opacity', ctypes.c_ubyte),
+                ('fVisible', wintypes.BOOL), ('fSourceClientAreaOnly', wintypes.BOOL)]
+
+
+dwmapi = ctypes.WinDLL('dwmapi')
+dwmapi.DwmRegisterThumbnail.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.POINTER(ctypes.c_void_p)]
+dwmapi.DwmUpdateThumbnailProperties.argtypes = [ctypes.c_void_p,
+                                                ctypes.POINTER(DWM_THUMBNAIL_PROPERTIES)]
+dwmapi.DwmUnregisterThumbnail.argtypes = [ctypes.c_void_p]
+WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
+                             wintypes.LPARAM)
+user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.DefWindowProcW.restype = ctypes.c_ssize_t
+user32.CreateWindowExW.restype = wintypes.HWND
+user32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                                   wintypes.DWORD] + [ctypes.c_int] * 4 + [
+                                   wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
+
+
+class WNDCLASSW(ctypes.Structure):
+    _fields_ = [('style', wintypes.UINT), ('lpfnWndProc', WNDPROC), ('cbClsExtra', ctypes.c_int),
+                ('cbWndExtra', ctypes.c_int), ('hInstance', wintypes.HINSTANCE),
+                ('hIcon', wintypes.HICON), ('hCursor', wintypes.HANDLE),
+                ('hbrBackground', wintypes.HBRUSH), ('lpszMenuName', wintypes.LPCWSTR),
+                ('lpszClassName', wintypes.LPCWSTR)]
+
+
+_wndproc = WNDPROC(lambda h, m, w, l: user32.DefWindowProcW(h, m, w, l))
+WS_POPUP = 0x80000000
+WS_EX_TOPMOST, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE = 0x8, 0x80, 0x08000000
+SW_HIDE, SW_SHOWNOACTIVATE = 0, 4
+DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE, DWM_TNP_OPACITY = 0x1, 0x2, 0x4
+DWM_TNP_VISIBLE, DWM_TNP_SOURCECLIENTAREAONLY = 0x8, 0x10
+
+
+class HalfView:
+    """A borderless, never focused, topmost window on one display showing one half of the
+    source window's client area as a DWM thumbnail."""
+    registered = False
+
+    def __init__(self, monitor, half):
+        if not HalfView.registered:
+            wc = WNDCLASSW(lpfnWndProc=_wndproc, lpszClassName='AsterixHalfView',
+                           hbrBackground=ctypes.windll.gdi32.GetStockObject(4))     # black
+            user32.RegisterClassW(ctypes.byref(wc))
+            HalfView.registered = True
+        self.monitor, self.half, self.thumb, self.source = monitor, half, None, None
+        x, y, w, h = monitor[:4]
+        self.hwnd = user32.CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                                           'AsterixHalfView', 'Asterix', WS_POPUP,
+                                           x, y, w, h, None, None, None, None)
+
+    def show(self, source):
+        if self.source != source:
+            self.hide()
+            thumb = ctypes.c_void_p()
+            hr = dwmapi.DwmRegisterThumbnail(self.hwnd, source, ctypes.byref(thumb))
+            if hr:
+                log('DwmRegisterThumbnail failed', hex(hr & 0xffffffff))
+                return
+            self.thumb, self.source = thumb, source
+        client = wintypes.RECT()
+        user32.GetClientRect(source, ctypes.byref(client))
+        mid = client.right // 2
+        props = DWM_THUMBNAIL_PROPERTIES()
+        props.dwFlags = (DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY |
+                         DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY)
+        props.rcDestination = wintypes.RECT(0, 0, self.monitor[2], self.monitor[3])
+        props.rcSource = (wintypes.RECT(0, 0, mid, client.bottom) if self.half == 0 else
+                          wintypes.RECT(mid, 0, client.right, client.bottom))
+        props.opacity, props.fVisible, props.fSourceClientAreaOnly = 255, True, True
+        dwmapi.DwmUpdateThumbnailProperties(self.thumb, ctypes.byref(props))
+        user32.ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
+
+    def hide(self):
+        user32.ShowWindow(self.hwnd, SW_HIDE)
+        if self.thumb:
+            dwmapi.DwmUnregisterThumbnail(self.thumb)
+        self.thumb = self.source = None
+
+
+def pump():
+    msg = wintypes.MSG()
+    while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
+        user32.TranslateMessage(ctypes.byref(msg))
+        user32.DispatchMessageW(ctypes.byref(msg))
 
 
 def read(proc, addr, size):
@@ -156,7 +241,7 @@ def place(hwnd, target):
     global moves
     ok = user32.SetWindowPos(hwnd, None, *target, SWP_NOZORDER | SWP_NOACTIVATE)
     moves += 1
-    if moves <= 30:                             # keep the log short if something fights back
+    if moves <= 20:                             # keep the log short if something fights back
         log('move', hwnd, class_name(hwnd), 'to', target, 'ok' if ok else
             f'failed ({ctypes.get_last_error()})', '->', rect(hwnd))
 
@@ -184,8 +269,8 @@ def main():
         restore_conf()
     mons = monitors()
     main_rect = mons[0][:4]
-    both_rect = union(mons[0], mons[1])         # the main display and the first other one
-    log('monitors', mons, 'main', main_rect, 'both', both_rect)
+    left, right = sorted(mons[:2])              # the main display and the first other one
+    log('monitors', mons)
     log('window', hwnd, hwnd and class_name(hwnd), hwnd and rect(hwnd))
     if not proc or not hwnd:
         log('no process or window')
@@ -197,24 +282,26 @@ def main():
                 'py modding\\exe_patch.py apply asterixpc.exe')
     else:
         write(proc, DS_ENABLE, b'\x01')
-    shown, since = None, 0
+    views = [HalfView(left, 0), HalfView(right, 1)]
+    place(hwnd, main_rect)
+    active = False
     while game.poll() is None:
+        pump()
         hwnd = game_window(game.pid) or hwnd
-        target = both_rect if read(proc, DS_ACTIVE, 1) == b'\x01' else main_rect
-        if target != shown:
-            log('race on both displays' if target == both_rect else 'main display')
-            since = time.time()
-        if target == both_rect and 1 < time.time() - since < 1.15:
-            client = wintypes.RECT()
-            user32.GetClientRect(hwnd, ctypes.byref(client))
-            ctx = user32.GetWindowDpiAwarenessContext(hwnd)
-            log('in race: window', rect(hwnd), 'client', (client.right, client.bottom),
-                'window dpi awareness', user32.GetAwarenessFromDpiAwarenessContext(ctx),
-                'dpi', user32.GetDpiForWindow(hwnd))
-        if rect(hwnd) != target:                # also when something puts it back
-            place(hwnd, target)
-        shown = target
-        time.sleep(0.1)
+        now = read(proc, DS_ACTIVE, 1) == b'\x01'
+        if now != active:
+            log('race on both displays' if now else 'main display')
+            active = now
+        if rect(hwnd) != main_rect and not user32.IsIconic(hwnd):
+            place(hwnd, main_rect)
+        for v in views:
+            if active and not user32.IsIconic(hwnd):
+                v.show(hwnd)
+            elif v.thumb:
+                v.hide()
+        time.sleep(0.05)
+    for v in views:
+        v.hide()
     log('game ended')
 
 if __name__ == '__main__':
