@@ -174,6 +174,13 @@ class HalfView:
                                            'AsterixHalfView', 'Asterix', WS_POPUP,
                                            x, y, w, h, None, None, None, None)
 
+    def move(self, monitor):
+        """Follow the display: the game changes the display mode, which moves the displays."""
+        if monitor[:4] != self.monitor[:4]:
+            log('display moved: half', self.half, 'now on', monitor[:4])
+            self.monitor = monitor
+            user32.SetWindowPos(self.hwnd, wintypes.HWND(-1), *monitor[:4], 0x10)
+
     def show(self, source):
         if self.source != source:
             self.hide()
@@ -370,6 +377,10 @@ def main():
             last_state = time.time()
             log('game window', rect(hwnd), 'minimized', bool(user32.IsIconic(hwnd)),
                 'foreground', user32.GetForegroundWindow() == hwnd)
+        mons = monitors()
+        if len(mons) >= 2:
+            for v, mon in zip(views, sorted(mons[:2])):
+                v.move(mon)
         for v in views:
             if active and not user32.IsIconic(hwnd):
                 v.show(hwnd)
