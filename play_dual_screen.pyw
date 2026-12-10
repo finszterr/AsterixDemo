@@ -36,11 +36,48 @@ kernel32.WriteProcessMemory.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintyp
                                         ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
 user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND] + [ctypes.c_int] * 4 + [wintypes.UINT]
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.GetWindowDpiAwarenessContext.restype = ctypes.c_void_p
+user32.GetWindowDpiAwarenessContext.argtypes = [wintypes.HWND]
+user32.GetAwarenessFromDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+user32.GetDpiForWindow.argtypes = [wintypes.HWND]
 
 PROCESS_ACCESS = 0x0008 | 0x0010 | 0x0020 | 0x0400    # VM_OPERATION, VM_READ, VM_WRITE, QUERY
-SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 76, 77, 78, 79
-SM_CXSCREEN, SM_CYSCREEN, SM_CMONITORS = 0, 1, 80
 SWP_NOZORDER, SWP_NOACTIVATE = 0x0004, 0x0010
+
+# real pixels everywhere, also with display scaling (otherwise Windows scales our coordinates)
+try:
+    user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))    # per monitor aware v2
+except AttributeError:
+    user32.SetProcessDPIAware()
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [('cbSize', wintypes.DWORD), ('rcMonitor', wintypes.RECT),
+                ('rcWork', wintypes.RECT), ('dwFlags', wintypes.DWORD)]
+
+
+def monitors():
+    """[(x, y, w, h, primary)], primary first."""
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC,
+                        ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+    def each(hmon, _hdc, _rect, _):
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(info)
+        user32.GetMonitorInfoW(hmon, ctypes.byref(info))
+        r = info.rcMonitor
+        found.append((r.left, r.top, r.right - r.left, r.bottom - r.top, bool(info.dwFlags & 1)))
+        return True
+
+    user32.EnumDisplayMonitors(None, None, each, 0)
+    return sorted(found, key=lambda m: not m[4])
+
+
+def union(a, b):
+    left, top = min(a[0], b[0]), min(a[1], b[1])
+    right, bottom = max(a[0] + a[2], b[0] + b[2]), max(a[1] + a[3], b[1] + b[3])
+    return left, top, right - left, bottom - top
 
 
 def read(proc, addr, size):
@@ -129,7 +166,7 @@ def message(text):
 
 
 def main():
-    if user32.GetSystemMetrics(SM_CMONITORS) < 2:
+    if len(monitors()) < 2:
         subprocess.Popen([EXE], cwd=GAME)       # one display: nothing to do
         return
     open(LOG, 'w').close()
@@ -145,10 +182,10 @@ def main():
             time.sleep(0.1)
     finally:
         restore_conf()
-    main_rect = (0, 0, user32.GetSystemMetrics(SM_CXSCREEN), user32.GetSystemMetrics(SM_CYSCREEN))
-    both_rect = tuple(user32.GetSystemMetrics(i) for i in (SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-                                                          SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN))
-    log('monitors', user32.GetSystemMetrics(SM_CMONITORS), 'main', main_rect, 'all', both_rect)
+    mons = monitors()
+    main_rect = mons[0][:4]
+    both_rect = union(mons[0], mons[1])         # the main display and the first other one
+    log('monitors', mons, 'main', main_rect, 'both', both_rect)
     log('window', hwnd, hwnd and class_name(hwnd), hwnd and rect(hwnd))
     if not proc or not hwnd:
         log('no process or window')
@@ -160,12 +197,20 @@ def main():
                 'py modding\\exe_patch.py apply asterixpc.exe')
     else:
         write(proc, DS_ENABLE, b'\x01')
-    shown = None
+    shown, since = None, 0
     while game.poll() is None:
         hwnd = game_window(game.pid) or hwnd
         target = both_rect if read(proc, DS_ACTIVE, 1) == b'\x01' else main_rect
         if target != shown:
             log('race on both displays' if target == both_rect else 'main display')
+            since = time.time()
+        if target == both_rect and 1 < time.time() - since < 1.15:
+            client = wintypes.RECT()
+            user32.GetClientRect(hwnd, ctypes.byref(client))
+            ctx = user32.GetWindowDpiAwarenessContext(hwnd)
+            log('in race: window', rect(hwnd), 'client', (client.right, client.bottom),
+                'window dpi awareness', user32.GetAwarenessFromDpiAwarenessContext(ctx),
+                'dpi', user32.GetDpiForWindow(hwnd))
         if rect(hwnd) != target:                # also when something puts it back
             place(hwnd, target)
         shown = target
