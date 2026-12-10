@@ -14,14 +14,12 @@ Without a window:  py track_selector.pyw --install
 import os
 import re
 import shutil
-import subprocess
 import sys
 
 GAME = os.path.dirname(os.path.abspath(__file__))
 TRACKS = os.path.join(GAME, 'tracks')
 DATA = os.path.join(GAME, 'data')
 FILES = ('bana.sfp', 'gate.dat', 'data.cp')
-EXE = os.path.join(GAME, 'asterixpc.exe')
 ORIGINAL = 'Original'
 MAX_TRACKS = 10            # data/Catapu + Catap1..Catap9
 
@@ -118,10 +116,19 @@ def gui():
 
         def play(self):
             if self.install():
-                subprocess.Popen([EXE], cwd=GAME)
+                self.launch = True
                 self.destroy()
 
-    App().mainloop()
+    app = App()
+    app.launch = False
+    app.mainloop()
+    if app.launch:      # starts the game; with two displays it also runs the dual screen helper
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            'play_dual_screen', os.path.join(GAME, 'play_dual_screen.pyw'))
+        launcher = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(launcher)
+        launcher.main()
 
 
 if __name__ == '__main__':

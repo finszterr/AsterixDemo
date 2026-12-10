@@ -206,6 +206,13 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   menu item pick a track, shows it in the item text and rewrites the folder character of the
   three paths. `track_selector.pyw` installs `tracks/Original` into `data/Catapu` and the other
   tracks into `data/Catap1..9`.
+- **Race cameras:** the catapult race keeps the human player count at 0x480e54 (0x4815b0 = more
+  than one). 0x414170(index, x0, y0, x1, y1) makes a camera for a rect in 512x256 PS units;
+  2 players get the left/right halves (0x481648 != 0) or top/bottom halves. The view struct
+  (camera +0x1c) holds the projection distance at +0x2c (1 player 0x1af4, 2 players 0x1770) and
+  the horizontal / vertical projection scales at +0x30 / +0x32 (4.12 fixed point). Per-event
+  function tables: frame 0x464c2c + 4*event (race 0x414770), exit 0x464c74 + 4*event (0x417020).
+  The dual_screen patch and `play_dual_screen.pyw` use this for two displays.
 - Keyboard state: DirectInput buffer at 0x472198 (previous frame 0x472298); pads at 0x472fb0,
   72 bytes each (type word: 2 = keyboard, 3 = joystick), mapped to button bits at 0x44e175.
 - **Second keyboard pad:** the pad reader skipped player 2 when both pads had the same type, so

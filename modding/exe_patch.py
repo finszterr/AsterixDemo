@@ -43,6 +43,11 @@ track_select
     Routines and buffers live at 0x45fa00..0x45fe3c. track_selector.pyw writes the folders and
     catap.txt; without catap.txt the menu is unchanged.
 
+dual_screen
+    Two displays for the 2-player race (see DS_* below). Inactive unless play_dual_screen.pyw
+    enables it in the running game: then both views use the 1-player projection squeezed to half
+    width and the launcher stretches the game window over both displays.
+
 second_keyboard_pad
     The pad reader (0x44e175) skips player 2 when its pad type equals player 1's
     (`cmp ax, [esi-0x4c]; je end`), so only one keyboard pad ever got input. The jump is NOPed,
@@ -341,6 +346,45 @@ def _retired_track_hooks():
 RETIRED += _retired_track_hooks()
 
 
+# Dual screen: the 2-player race splits the 640x480 frame into a left and a right 320x480 view
+# (camera rects set up at 0x413e9c, cameras made by 0x414170). When play_dual_screen.pyw has set
+# DS_ENABLE, both cameras get the 1-player projection distance and half the horizontal projection
+# scale, so each half is the 1-player picture squeezed to half width; the launcher stretches the
+# game window over two displays, which undoes the squeeze. DS_ACTIVE tells the launcher that such
+# a race is running (set when the cameras are made, cleared by the race exit function 0x417020).
+DS_ACTIVE = 0x45fea0
+DS_ENABLE = 0x45fea1
+DS_CODE = 0x45feb0
+
+
+def _dual_screen_patch():
+    a = _Asm(DS_CODE)
+    a.label('camera')                                   # from 0x4142cc: 2-player camera
+    a('8b8e', 0x481620)                                 # replaced: mov ecx,[esi+camera]
+    a('8b511c')                                         # replaced: mov edx,[ecx+0x1c]
+    a('c7422c', 0x1770)                                 # replaced: 2-player distance
+    a('833d', 0x481648); a('00'); a.j(0x74, 'c_out')    # side by side split?
+    a('803d', DS_ENABLE); a('00'); a.j(0x74, 'c_out')   # launcher wants two displays?
+    a('c7422c', 0x1af4)                                 # 1-player distance
+    a('66d17a30')                                       # sar word [edx+0x30],1: half x scale
+    a('c605', DS_ACTIVE); a('01')
+    a.label('c_out')
+    a.jabs(0xe9, 0x4142ee)
+    a.label('exit')                                     # from 0x417020: race exit
+    a('c605', DS_ACTIVE); a('00')
+    a('8a0d', 0x480e54)                                 # replaced: mov cl,[players]
+    a.jabs(0xe9, 0x417026)
+    code, labels = a.assemble()
+    h = bytes.fromhex
+    return [
+        (0x4142cc, h('8b8e20164800'),
+         b'\xe9' + struct.pack('<i', labels['camera'] - (0x4142cc + 5)) + h('90')),
+        (0x417020, h('8a0d540e4800'),
+         b'\xe9' + struct.pack('<i', labels['exit'] - (0x417020 + 5)) + h('90')),
+        (DS_CODE, bytes(len(code)), code),
+    ]
+
+
 PATCHES = {
     'two_player_without_joystick': [
         # va,       original bytes (call 0x44db70),  patched bytes (mov eax, 1)
@@ -354,6 +398,7 @@ PATCHES = {
         # je 0x44e45e (skip pad if same type as previous pad) -> 6 x nop
         (0x44e1c5, bytes.fromhex('0f8493020000'), bytes.fromhex('909090909090')),
     ],
+    'dual_screen': _dual_screen_patch(),
     'distinct_keyboard_schemes': [
         # .text VirtualSize 0x5e718 -> 0x5f000 (the routine lives in the section's zero tail)
         (0x400210, bytes.fromhex('18e70500'), bytes.fromhex('00f00500')),
