@@ -13,6 +13,7 @@ Start it with a double click, or:  pyw play_dual_screen.pyw
 """
 import ctypes
 import os
+import struct
 import subprocess
 import sys
 import time
@@ -239,22 +240,42 @@ def windowed_conf():
         if key == 'FullScreenMode':
             line = 'FullScreenMode                       = false'
         elif key == 'WindowedAttributes':
-            line = 'WindowedAttributes                   = borderless'
+            line = 'WindowedAttributes                   = borderless, fullscreensize'
         lines.append(line)
     with open(CONF, 'w', encoding='ascii', newline='\r\n') as fh:
         fh.write('\n'.join(lines) + '\n')
 
 
-moves = 0
-
-
-def place(hwnd, target):
-    global moves
-    ok = user32.SetWindowPos(hwnd, None, *target, SWP_NOZORDER | SWP_NOACTIVATE)
-    moves += 1
-    if moves <= 20:                             # keep the log short if something fights back
-        log('move', hwnd, class_name(hwnd), 'to', target, 'ok' if ok else
-            f'failed ({ctypes.get_last_error()})', '->', rect(hwnd))
+def screenshot(monitor, path):
+    """Save what one display shows as a 24-bit BMP (for the log)."""
+    x, y, w, h = monitor[:4]
+    gdi32 = ctypes.windll.gdi32
+    gdi32.CreateCompatibleDC.restype = gdi32.CreateCompatibleBitmap.restype = wintypes.HANDLE
+    gdi32.CreateCompatibleDC.argtypes = [wintypes.HANDLE]
+    gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_int]
+    gdi32.SelectObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    gdi32.BitBlt.argtypes = [wintypes.HANDLE] + [ctypes.c_int] * 4 + [wintypes.HANDLE] + \
+        [ctypes.c_int] * 2 + [wintypes.DWORD]
+    gdi32.GetDIBits.argtypes = [wintypes.HANDLE, wintypes.HANDLE, wintypes.UINT, wintypes.UINT,
+                                ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT]
+    gdi32.DeleteObject.argtypes = gdi32.DeleteDC.argtypes = [wintypes.HANDLE]
+    user32.GetDC.restype = wintypes.HANDLE
+    user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HANDLE]
+    screen = user32.GetDC(None)
+    mem = gdi32.CreateCompatibleDC(screen)
+    bmp = gdi32.CreateCompatibleBitmap(screen, w, h)
+    gdi32.SelectObject(mem, bmp)
+    gdi32.BitBlt(mem, 0, 0, w, h, screen, x, y, 0x00CC0020 | 0x40000000)  # SRCCOPY|CAPTUREBLT
+    stride = (w * 3 + 3) & ~3
+    header = struct.pack('<IiiHHIIiiII', 40, w, h, 1, 24, 0, stride * h, 0, 0, 0, 0)
+    info = ctypes.create_string_buffer(header, 40 + 16)
+    bits = ctypes.create_string_buffer(stride * h)
+    gdi32.GetDIBits(mem, bmp, 0, h, bits, info, 0)
+    with open(path, 'wb') as fh:
+        fh.write(b'BM' + struct.pack('<IHHI', 14 + 40 + stride * h, 0, 0, 54) + header + bits.raw)
+    gdi32.DeleteObject(bmp)
+    gdi32.DeleteDC(mem)
+    user32.ReleaseDC(None, screen)
 
 
 def message(text):
@@ -279,7 +300,6 @@ def main():
     finally:
         restore_conf()
     mons = monitors()
-    main_rect = mons[0][:4]
     left, right = sorted(mons[:2])              # the main display and the first other one
     log('monitors', mons)
     log('window', hwnd, hwnd and class_name(hwnd), hwnd and rect(hwnd))
@@ -294,8 +314,7 @@ def main():
     else:
         write(proc, DS_ENABLE, b'\x01')
     views = [HalfView(left, 0), HalfView(right, 1)]
-    place(hwnd, main_rect)
-    active, since, logged_race = False, 0, False
+    active, since, logged_race, last_state = False, 0, False, 0
     while game.poll() is None:
         pump()
         hwnd = game_window(game.pid) or hwnd
@@ -303,8 +322,10 @@ def main():
         if now != active:
             log('race on both displays' if now else 'main display')
             active, since, logged_race = now, time.time(), False
-        if rect(hwnd) != main_rect and not user32.IsIconic(hwnd):
-            place(hwnd, main_rect)
+        if active and time.time() - last_state > 2:
+            last_state = time.time()
+            log('game window', rect(hwnd), 'minimized', bool(user32.IsIconic(hwnd)),
+                'foreground', user32.GetForegroundWindow() == hwnd)
         for v in views:
             if active and not user32.IsIconic(hwnd):
                 v.show(hwnd)
@@ -320,6 +341,9 @@ def main():
                 user32.GetForegroundWindow() == hwnd)
             for v in views:
                 log(v.describe())
+            for i, mon in enumerate(mons[:2]):
+                screenshot(mon, os.path.join(GAME, f'play_dual_screen_{i}.bmp'))
+            log('screenshots saved: play_dual_screen_0.bmp (main), play_dual_screen_1.bmp')
         time.sleep(0.05)
     for v in views:
         v.hide()
