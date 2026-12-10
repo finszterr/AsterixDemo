@@ -86,6 +86,8 @@ dwmapi.DwmRegisterThumbnail.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.POI
 dwmapi.DwmUpdateThumbnailProperties.argtypes = [ctypes.c_void_p,
                                                 ctypes.POINTER(DWM_THUMBNAIL_PROPERTIES)]
 dwmapi.DwmUnregisterThumbnail.argtypes = [ctypes.c_void_p]
+dwmapi.DwmQueryThumbnailSourceSize.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.SIZE)]
+user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
 WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
                              wintypes.LPARAM)
 user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
@@ -150,6 +152,15 @@ class HalfView:
         props.opacity, props.fVisible, props.fSourceClientAreaOnly = 255, True, True
         dwmapi.DwmUpdateThumbnailProperties(self.thumb, ctypes.byref(props))
         user32.ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
+        # the game may make itself topmost: stay above it
+        user32.SetWindowPos(self.hwnd, wintypes.HWND(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
+
+    def describe(self):
+        size = wintypes.SIZE()
+        hr = dwmapi.DwmQueryThumbnailSourceSize(self.thumb, ctypes.byref(size)) if self.thumb else -1
+        return (f'half {self.half} on {self.monitor[:4]}: visible {bool(user32.IsWindowVisible(self.hwnd))}'
+                f' window {rect(self.hwnd)} thumbnail {bool(self.thumb)} source size '
+                f'{(size.cx, size.cy) if hr == 0 else hex(hr & 0xffffffff)}')
 
     def hide(self):
         user32.ShowWindow(self.hwnd, SW_HIDE)
@@ -284,14 +295,14 @@ def main():
         write(proc, DS_ENABLE, b'\x01')
     views = [HalfView(left, 0), HalfView(right, 1)]
     place(hwnd, main_rect)
-    active = False
+    active, since, logged_race = False, 0, False
     while game.poll() is None:
         pump()
         hwnd = game_window(game.pid) or hwnd
         now = read(proc, DS_ACTIVE, 1) == b'\x01'
         if now != active:
             log('race on both displays' if now else 'main display')
-            active = now
+            active, since, logged_race = now, time.time(), False
         if rect(hwnd) != main_rect and not user32.IsIconic(hwnd):
             place(hwnd, main_rect)
         for v in views:
@@ -299,6 +310,16 @@ def main():
                 v.show(hwnd)
             elif v.thumb:
                 v.hide()
+        if active and not logged_race and time.time() - since > 1:
+            logged_race = True
+            client = wintypes.RECT()
+            user32.GetClientRect(hwnd, ctypes.byref(client))
+            log('game window', rect(hwnd), 'client', (client.right, client.bottom), 'style',
+                hex(user32.GetWindowLongW(hwnd, -16) & 0xffffffff), 'exstyle',
+                hex(user32.GetWindowLongW(hwnd, -20) & 0xffffffff), 'foreground',
+                user32.GetForegroundWindow() == hwnd)
+            for v in views:
+                log(v.describe())
         time.sleep(0.05)
     for v in views:
         v.hide()
