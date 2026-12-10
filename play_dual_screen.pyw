@@ -48,9 +48,51 @@ SWP_NOZORDER, SWP_NOACTIVATE = 0x0004, 0x0010
 
 # real pixels everywhere, also with display scaling (otherwise Windows scales our coordinates)
 try:
-    user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))    # per monitor aware v2
+    DPI_SET = user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)), ctypes.get_last_error()
 except AttributeError:
-    user32.SetProcessDPIAware()
+    DPI_SET = 'old', user32.SetProcessDPIAware()
+
+
+class DEVMODEW(ctypes.Structure):
+    _fields_ = [('dmDeviceName', ctypes.c_wchar * 32), ('dmSpecVersion', wintypes.WORD),
+                ('dmDriverVersion', wintypes.WORD), ('dmSize', wintypes.WORD),
+                ('dmDriverExtra', wintypes.WORD), ('dmFields', wintypes.DWORD),
+                ('dmPositionX', ctypes.c_long), ('dmPositionY', ctypes.c_long),
+                ('dmDisplayOrientation', wintypes.DWORD), ('dmDisplayFixedOutput', wintypes.DWORD),
+                ('dmColor', ctypes.c_short), ('dmDuplex', ctypes.c_short),
+                ('dmYResolution', ctypes.c_short), ('dmTTOption', ctypes.c_short),
+                ('dmCollate', ctypes.c_short), ('dmFormName', ctypes.c_wchar * 32),
+                ('dmLogPixels', wintypes.WORD), ('dmBitsPerPel', wintypes.DWORD),
+                ('dmPelsWidth', wintypes.DWORD), ('dmPelsHeight', wintypes.DWORD),
+                ('dmDisplayFlags', wintypes.DWORD), ('dmDisplayFrequency', wintypes.DWORD),
+                ('rest', ctypes.c_byte * 32)]
+
+
+class MONITORINFOEXW(ctypes.Structure):
+    _fields_ = [('cbSize', wintypes.DWORD), ('rcMonitor', wintypes.RECT),
+                ('rcWork', wintypes.RECT), ('dwFlags', wintypes.DWORD),
+                ('szDevice', ctypes.c_wchar * 32)]
+
+
+def display_modes():
+    """What the display driver says: device, position and resolution in real pixels."""
+    out = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC,
+                        ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+    def each(hmon, _hdc, _rect, _):
+        info = MONITORINFOEXW()
+        info.cbSize = ctypes.sizeof(info)
+        user32.GetMonitorInfoW(hmon, ctypes.byref(info))
+        mode = DEVMODEW()
+        mode.dmSize = ctypes.sizeof(mode)
+        user32.EnumDisplaySettingsW(info.szDevice, -1, ctypes.byref(mode))
+        out.append((info.szDevice, (mode.dmPositionX, mode.dmPositionY),
+                    (mode.dmPelsWidth, mode.dmPelsHeight)))
+        return True
+
+    user32.EnumDisplayMonitors(None, None, each, 0)
+    return out
 
 
 class MONITORINFO(ctypes.Structure):
@@ -302,6 +344,8 @@ def main():
     mons = monitors()
     left, right = sorted(mons[:2])              # the main display and the first other one
     log('monitors', mons)
+    log('display modes', display_modes(), 'dpi awareness set', DPI_SET, 'system dpi',
+        user32.GetDpiForSystem())
     log('window', hwnd, hwnd and class_name(hwnd), hwnd and rect(hwnd))
     if not proc or not hwnd:
         log('no process or window')
