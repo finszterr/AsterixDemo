@@ -40,7 +40,7 @@ track_select
     0x4398cd) steps through the names in data/catap.txt, the item text becomes
     "CATAPULT CHASE: <NAME>" (GetString hook at 0x43e31b), and the race's three track paths
     (data/catapu/bana.sfp, data.cp, gate.dat) are pointed at data/catapu or data/catap1..9.
-    Routines and buffers live at 0x45fa00..0x45fe3c. track_selector.pyw writes the folders and
+    Routines and buffers live at 0x45fa00..0x45fea0. track_selector.pyw writes the folders and
     catap.txt; without catap.txt the menu is unchanged.
 
 dual_screen
@@ -170,6 +170,7 @@ TS_COUNT = 0x45fc28
 TS_SEL = 0x45fc2c
 TS_INIT = 0x45fc30
 TS_READ = 0x45fc34
+TS_SNAP = 0x45fc38       # button words (0x47de08, 0x47de0c) when the track last changed
 TS_TEXT = 0x45fc40       # menu item text
 TS_PATH = 0x45fc90       # "data\catap.txt"
 TS_CODE = 0x45fca0
@@ -227,7 +228,7 @@ class _Asm:
         return out, {k: self.org + v for k, v in labels.items()}
 
 
-def _track_select_code(guard=True, fixed=True, join=True):
+def _track_select_code(guard=True, fixed=True, join=True, once=True):
     a = _Asm(TS_CODE)
     # --- load_names: read data\catap.txt into TS_NAMES, split lines into TS_PTRS / TS_COUNT
     a.label('load')
@@ -296,15 +297,25 @@ def _track_select_code(guard=True, fixed=True, join=True):
     a('a1', TS_SEL); a('48'); a.j(0x79, 'i_set'); a('8d43ff'); a.j(0xeb, 'i_set')
     a.label('i_noleft')
     a('6a20'); a('ff35', 0x46fc5c); a.jabs(0xe8, 0x41fd70); a('83c408')
-    a('84c0'); a.jn(0x84, 'i_out')
+    a('84c0'); a.jn(0x84, 'i_none' if once else 'i_out')
     a('a1', TS_SEL); a('40'); a('39d8'); a.j(0x7c, 'i_set'); a('31c0')
     a.label('i_set')
+    if once:    # the menu input runs twice a frame in 2-player mode: one step per key press
+        a('8b15', 0x47de08); a('3b15', TS_SNAP); a.j(0x75, 'i_new')
+        a('8b0d', 0x47de0c); a('3b0d', TS_SNAP + 4); a.jn(0x84, 'i_out')
+        a.label('i_new')
+        a('8b15', 0x47de08); a('8915', TS_SNAP)
+        a('8b15', 0x47de0c); a('8915', TS_SNAP + 4)
     a('a3', TS_SEL)
     a('8d4830'); a('85c0'); a.j(0x75, 'i_digit'); a('b175')  # cl = '0'+sel, or 'u' for 0
     a.label('i_digit')
     for p in TRACK_PATHS:
         a('880d', p + 10)                               # data\catap?\...
     a.jabs(0xe8, 0x43e2e0)                              # rebuild main menu texts
+    if once:
+        a.j(0xeb, 'i_out')
+        a.label('i_none')                               # no new press: forget the last one
+        a('31c0'); a('a3', TS_SNAP); a('a3', TS_SNAP + 4)
     a.label('i_out')
     a('61')
     if join:    # hook at the join every menu frame passes (0x4398c7 only ran with up held)
@@ -323,9 +334,12 @@ def _track_select_patch():
     h = bytes.fromhex
     code, labels = _track_select_code()
     # earlier releases: crashed with catap.txt (load clobbered eax), then hooked 0x4398c7, which
-    # only runs while up is held; apply upgrades them (RETIRED puts 0x4398c7 back)
+    # only runs while up is held, then stepped twice per press in 2-player mode; apply upgrades
+    # them (RETIRED puts 0x4398c7 back)
     olds = [_track_select_code(guard=g, fixed=f, join=False)
             for g, f in ((False, False), (True, False), (True, True))]
+    olds.append(_track_select_code(once=False))
+    assert olds[-1][1]['input'] == labels['input']
     return [
         (0x43e31b, h('e8800cfeff'), b'\xe8' + struct.pack('<i', labels['text'] - (0x43e31b + 5)),
          [b'\xe8' + struct.pack('<i', lb['text'] - (0x43e31b + 5)) for _, lb in olds]),
