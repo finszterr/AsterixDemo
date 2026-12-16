@@ -91,7 +91,10 @@ def main():
     print('\n'.join(report))
     # test: set the menu pad to 0 and the page copy to 0x7777; the menu input function
     # overwrites both every frame when it runs
-    print('marker written:', write(proc, 0x46fc5c, b'\0\0\0\0'), write(proc, 0x46fc48, b'\x77\x77'))
+    # init = 0: the track select input routine sets it back to 1 as soon as it runs past its
+    # checks (main menu, CATAPULT CHASE selected); the item text routine only when the menu is rebuilt
+    print('marker written:', write(proc, 0x46fc5c, b'\0\0\0\0'), write(proc, 0x46fc48, b'\x77\x77'),
+          write(proc, 0x45fc30, b'\0'))
     last = None
     with open(LOG, 'w', encoding='utf-8') as log:
         log.write(f'pid {p}, processes: {pids()}\n' + '\n'.join(report) + '\n')
