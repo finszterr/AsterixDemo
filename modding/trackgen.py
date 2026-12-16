@@ -49,6 +49,11 @@ GRASS_BORDER = 30000                    # grass field reaches this far beyond th
 SHADE = (120, 120, 120)
 PIT_ROUTE = 186                         # route id of the branch gates (as the original repair lane)
 RAMP = 3000                             # length of the pit lane entry / exit widening
+DIVIDER = 600                           # thickness of the fence island between road and pit lane
+                                        # (the original islands are 500-900; walls back to back let
+                                        # the catapult through)
+DIVIDER_TOP = -FENCE_H                  # its walls end at the fence top, so shots fly over it
+                                        # (original wall tops range from -70 to -1579)
 
 
 def sample(path):
@@ -286,6 +291,7 @@ def build_visual(rows, extra, pit_full):
     _, _, u0, u1, v0, v1 = ROAD_TEX
     um, vm = (u0 + u1) // 2, (v0 + v1) // 2
     _, _, fu0, fu1, fv0, fv1 = FENCE_TEX
+    _, _, gu0, gu1, gv0, gv1 = GRASS_TEX
 
     def road(mb, a, b, k0, k1, va, vb, ua, ub):
         mb.quad([(a[k0][0], ROAD_Y, a[k0][1]), (a[k1][0], ROAD_Y, a[k1][1]),
@@ -293,9 +299,14 @@ def build_visual(rows, extra, pit_full):
                 [(ua, va), (ub, va), (ub, vb), (ua, vb)], ROAD_TEX)
 
     def fence(mb, a, b, k):
-        mb.quad([(a[k][0], GRASS_Y, a[k][1]), (b[k][0], GRASS_Y, b[k][1]),
-                 (b[k][0], GRASS_Y - FENCE_H, b[k][1]), (a[k][0], GRASS_Y - FENCE_H, a[k][1])],
+        fence_pts(mb, a[k], b[k])
+
+    def fence_pts(mb, p, q):
+        mb.quad([(p[0], GRASS_Y, p[1]), (q[0], GRASS_Y, q[1]),
+                 (q[0], GRASS_Y - FENCE_H, q[1]), (p[0], GRASS_Y - FENCE_H, p[1])],
                 [(fu0, fv1), (fu1, fv1), (fu1, fv0), (fu0, fv0)], FENCE_TEX, cull=False)
+
+    ends = {k for run in divider_runs(pit_full) for k in run}
 
     for c0 in range(0, n, chunk):
         mb = MeshBuilder()
@@ -309,7 +320,6 @@ def build_visual(rows, extra, pit_full):
             road(mb, [a[1], ma], [b[1], mbp], 0, 1, va, vb, u0, um)
             road(mb, [ma, a[2]], [mbp, b[2]], 0, 1, va, vb, um, u1)
             # grass strips between the road and the walls (the grass field leaves the corridor out)
-            _, _, gu0, gu1, gv0, gv1 = GRASS_TEX
             for k in (0, 2):
                 mb.quad([(a[k][0], ROAD_Y, a[k][1]), (a[k+1][0], ROAD_Y, a[k+1][1]),
                          (b[k+1][0], ROAD_Y, b[k+1][1]), (b[k][0], ROAD_Y, b[k][1])],
@@ -318,8 +328,12 @@ def build_visual(rows, extra, pit_full):
                 road(mb, a, b, 3, 4, va, vb, u0, u1)
             fence(mb, a, b, 0)
             fence(mb, a, b, 4)
-            if pit_full[i] and pit_full[j]:
-                fence(mb, a, b, 3)
+            if pit_full[i] and pit_full[j]:              # the divider island: a fence on each face
+                (ra, pa), (rb, pb) = divider_sides(a), divider_sides(b)
+                fence_pts(mb, ra, rb)
+                fence_pts(mb, pa, pb)
+            if i in ends:                                 # island ends
+                fence_pts(mb, *divider_sides(rows[i]))
         meshes.append(mb)
     # grass field: CELL cells, finer tiles near the track
     pts = [q for r in rows for q in (r[0], r[4])]
@@ -367,6 +381,36 @@ def build_visual(rows, extra, pit_full):
     return meshes
 
 
+def divider_runs(pit_full):
+    """(first row, last row) of each stretch where the divider stands."""
+    n = len(pit_full)
+    on = [pit_full[i] and pit_full[(i + 1) % n] for i in range(n)]
+    runs = []
+    for i in range(n):
+        if on[i] and not on[i - 1]:
+            j = i
+            while on[j % n] and j < i + n:
+                j += 1
+            runs.append((i, j % n))
+    return runs
+
+
+def centre_dir(rows, i):
+    """Driving direction at row i."""
+    n = len(rows)
+    a, b = rows[i - 1], rows[(i + 1) % n]
+    return ((b[1][0] + b[2][0] - a[1][0] - a[2][0]) / 2, (b[1][1] + b[2][1] - a[1][1] - a[2][1]) / 2)
+
+
+def divider_sides(r):
+    """The divider's two faces in a cross section row: (road side, pit side) x/z points."""
+    a, b = r[3], r[4]
+    o = (b[0] - a[0], b[1] - a[1]) if b != a else (a[0] - r[2][0], a[1] - r[2][1])
+    lo = math.hypot(*o)
+    h = DIVIDER / 2
+    return ((a[0] - o[0]/lo*h, a[1] - o[1]/lo*h), (a[0] + o[0]/lo*h, a[1] + o[1]/lo*h))
+
+
 def build_physics(d, rows, extra, pit_full):
     _, _, G = sfp.material_table(d)
     _, scene_end = sfp.scene_nodes(d, G)
@@ -407,8 +451,12 @@ def build_physics(d, rows, extra, pit_full):
         raise ValueError('degenerate face')
 
     def wall(a, b, k, out):
-        face([(a[k][0], WALL_BOTTOM, a[k][1]), (b[k][0], WALL_BOTTOM, b[k][1]),
-              (b[k][0], WALL_TOP, b[k][1]), (a[k][0], WALL_TOP, a[k][1])], 20, out)
+        seg(a[k], b[k], out)
+
+    def seg(p, q, out, top=WALL_TOP):
+        """Vertical wall p-q; out = the side the normal points to (away from the road)."""
+        face([(p[0], WALL_BOTTOM, p[1]), (q[0], WALL_BOTTOM, q[1]),
+              (q[0], top, q[1]), (p[0], top, p[1])], 20, out)
 
     n = len(rows)
     for i in range(n):
@@ -423,9 +471,15 @@ def build_physics(d, rows, extra, pit_full):
         out4 = (a[3][0] - a[2][0], a[3][1] - a[2][1])
         wall(a, b, 0, out0)
         wall(a, b, 4, out4)
-        if pit_full[i] and pit_full[j]:                  # divider between road and pit lane: both sides
-            wall(a, b, 3, out4)
-            wall(a, b, 3, (-out4[0], -out4[1]))
+        if pit_full[i] and pit_full[j]:                  # divider island between road and pit lane
+            (ra, pa), (rb, pb) = divider_sides(a), divider_sides(b)
+            seg(ra, rb, out4, DIVIDER_TOP)               # normals point into the island
+            seg(pa, pb, (-out4[0], -out4[1]), DIVIDER_TOP)
+    for i0, i1 in divider_runs(pit_full):                # island ends
+        for k, sgn in ((i0, 1), (i1, -1)):
+            r, c = rows[k], centre_dir(rows, k)
+            rs, ps = divider_sides(r)
+            seg(rs, ps, (c[0]*sgn, c[1]*sgn), DIVIDER_TOP)
     ph['verts'], ph['tris'] = verts, tris
     new_chunk = sfp.write_physics(ph, rebuild_tree=True)
     old_size = struct.unpack_from('<I', d, chunk)[0]
@@ -436,6 +490,34 @@ def build_physics(d, rows, extra, pit_full):
     struct.pack_into('<I', out, G - 16, len(out) - (G - 16))
     print(f'physics: {len(verts)} vertices, {len(tris)} triangles')
     return bytes(out)
+
+
+def start_gate_mesh(d, frame, half_all):
+    """The original start/finish arch (GFS_START), moved onto the new start line.
+
+    Its legs stand outside the fence; the banner in the middle keeps its size."""
+    _, _, G = sfp.material_table(d)
+    nodes, _ = sfp.scene_nodes(d, G)
+    node = next(n for n in nodes if n['name'] == 'GFS_START')
+    verts, uvs, prims = sfp.read_mesh(d, G + node['mesh'])
+    ocx, ocz, ofx, ofz = gates.gate_frame(gates.read_gates(os.path.join(HERE, 'gate_original.dat'))[0])
+    ncx, ncz, nfx, nfz = frame
+    local = []
+    for x, y, z, _, _ in verts:
+        rx, rz = x + node['pos'][0] - ocx, z + node['pos'][2] - ocz
+        local.append((rx*ofx + rz*ofz, rx*ofz - rz*ofx, y + node['pos'][1]))
+    foot = min(abs(c) for _, c, y in local if y > 0)          # inner edge of the legs on the ground
+    shift = max(0.0, foot - (half_all + 250))
+    mb = MeshBuilder()
+    world = []
+    for along, across, y in local:
+        if abs(across) > 2000:                                # legs and the banner ends
+            across -= math.copysign(shift, across)
+        world.append((ncx + along*nfx + across*nfz, y, ncz + along*nfz - across*nfx))
+    mb.verts = [tuple(round(c) for c in v) for v in world]
+    mb.uvs = uvs
+    mb.prims = [(k, idx, [tuple(c) for c in cols], uv) for k, idx, cols, uv, _ in prims]
+    return mb.encode()
 
 
 def place_nodes(d, hide=True, sign=None):
@@ -509,17 +591,7 @@ def main():
         lo = math.hypot(*o)
         sign = (r0[4][0] + o[0] / lo * 900, r0[4][1] + o[1] / lo * 900)
 
-    d = open(a.template, 'rb').read()
-    d = place_nodes(d, hide=not a.keep_scenery, sign=sign)
-    d = build_physics(d, rows, extra, pit_full)
-    meshes = build_visual(rows, extra, pit_full)
-    items = [(f'GFS_NEW{k}',) + mb.encode() for k, mb in enumerate(meshes)]
-    d = sfp.add_scene_meshes(d, items)
-    print(f'{len(items)} new visible meshes, {sum(len(m.prims) for m in meshes)} polygons')
-
     os.makedirs(a.out_dir, exist_ok=True)
-    open(os.path.join(a.out_dir, 'bana.sfp'), 'wb').write(d)
-
     gcentre = gates.resample(loop, a.gate_spacing)
     pit_gates = None
     if pit:
@@ -541,6 +613,18 @@ def main():
               f'{len(pts)} gates, branches off after gate {A}, rejoins at gate {B}')
     gb = gates.make_gates(gcentre, 2 * half_all - 200, pit_gates)
     open(os.path.join(a.out_dir, 'gate.dat'), 'wb').write(gb)
+    d = open(a.template, 'rb').read()
+    d = place_nodes(d, hide=not a.keep_scenery, sign=sign)
+    d = build_physics(d, rows, extra, pit_full)
+    meshes = build_visual(rows, extra, pit_full)
+    items = [(f'GFS_NEW{k}',) + mb.encode() for k, mb in enumerate(meshes)]
+    start = gates.gate_frame(gates.read_gates(os.path.join(a.out_dir, 'gate.dat'))[0])
+    items.append(('GFS_NEWSTART',) + start_gate_mesh(open(a.template, 'rb').read(), start, half_all))
+    d = sfp.add_scene_meshes(d, items)
+    print(f'{len(items)} new visible meshes, {sum(len(m.prims) for m in meshes)} polygons')
+
+    open(os.path.join(a.out_dir, 'bana.sfp'), 'wb').write(d)
+
     old = gates.gate_frame(gates.read_gates(os.path.join(HERE, 'gate_original.dat'))[0])
     new = gates.gate_frame(gates.read_gates(os.path.join(a.out_dir, 'gate.dat'))[0])
     cp = gates.move_start_grid(open(os.path.join(HERE, 'data_original.cp'), 'rb').read(), old, new)

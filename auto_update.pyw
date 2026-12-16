@@ -1,7 +1,8 @@
 """Keep this folder in step with GitHub, for the machine the game is played on.
 
 Every 30 seconds: git fetch; when origin/main has moved, the folder is set to it (git reset --hard,
-so a rewritten history is followed too) and the exe patches are applied again. Nothing happens
+so a rewritten history is followed too), the exe patches are applied again and the tracks are
+installed again (track_selector.pyw --install). Nothing happens
 while the game is running (asterixpc.exe is locked then). Untracked files (installed tracks,
 logs) are left alone. What it does is written to auto_update.log.
 
@@ -58,6 +59,8 @@ def update(patch=True):
         code, out = run(sys.executable, os.path.join('modding', 'exe_patch.py'), 'apply',
                         'asterixpc.exe')
         log(('patched' if code == 0 else 'patch failed') + ': ' + ' | '.join(out.splitlines()))
+    code, out = run(sys.executable, 'track_selector.pyw', '--install')
+    log(('tracks installed' if code == 0 else 'track install failed') + ': ' + ' | '.join(out.splitlines()))
 
 
 def main():

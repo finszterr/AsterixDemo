@@ -158,6 +158,12 @@ Floor normals point up (ny < 0); wall normals point away from the road.
 - **Verified in game:** a generated pit lane built this way repairs the catapult.
 - No main gate may stand on the pit entry: a car heading into the pit lane that crosses it is put
   back on the main route (the original branches split right after the branch gate).
+- Back-to-back walls on one line (normals both ways) did **not** stop the catapult. The original
+  track separates lanes with islands 500-900 units thick whose walls face into the island;
+  `trackgen.py` builds the pit divider like that (600 units). Its walls end at the visible fence
+  top (y = -450), so shots fired over it are not stopped by an invisible wall above the fence.
+- The start/finish arch is the `GFS_START` mesh; `trackgen.py` copies it onto the new start line
+  (its scene node position alone cannot rotate it) and hides the original.
 
 ## Tools
 
