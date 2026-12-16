@@ -69,12 +69,32 @@ def main():
         print('asterixpc.exe is not running')
         return
     proc = kernel32.OpenProcess(0x0008 | 0x0010 | 0x0020 | 0x0400, False, p)
+    # the code in memory against asterixpc.exe on disk (.text: file offset == RVA)
+    import hashlib
+    exe = open(os.path.join(GAME, 'asterixpc.exe'), 'rb').read()
+    mem = ctypes.create_string_buffer(0x5f000)
+    got = ctypes.c_size_t()
+    kernel32.ReadProcessMemory(proc, 0x401000, mem, 0x5f000, ctypes.byref(got))
+    mem = mem.raw[:got.value]
+    diffs, i = [], 0
+    while i < len(mem):
+        if mem[i] != exe[0x1000 + i]:
+            j = i
+            while j < len(mem) and mem[j] != exe[0x1000 + j]:
+                j += 1
+            diffs.append(f'{0x401000 + i:#x}: file {exe[0x1000 + i:0x1000 + j][:16].hex()} '
+                         f'memory {mem[i:j][:16].hex()}')
+            i = j
+        i += 1
+    report = [f'exe sha1 {hashlib.sha1(exe).hexdigest()}, read {got.value:#x} bytes of code, '
+              f'{len(diffs)} differences'] + diffs[:40]
+    print('\n'.join(report))
     # test: set the menu pad to 0 and the page copy to 0x7777; the menu input function
     # overwrites both every frame when it runs
     print('marker written:', write(proc, 0x46fc5c, b'\0\0\0\0'), write(proc, 0x46fc48, b'\x77\x77'))
     last = None
     with open(LOG, 'w', encoding='utf-8') as log:
-        log.write(f'pid {p}, processes: {pids()}\n')
+        log.write(f'pid {p}, processes: {pids()}\n' + '\n'.join(report) + '\n')
         while True:
             state = {}
             for name, addr, size in FIELDS:
