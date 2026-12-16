@@ -121,6 +121,9 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   original track is at y ≈ 0 (the bridge too); the catapult drove through raised ground.
 - The `GFS_PHYSIC1` mesh (129 vertical quads, a copy of the walls offset by the node position)
   and the gates in `gate.dat` do **not** bound the track: moving/narrowing them changed nothing.
+  On a new track, shots bounced off invisible walls (also above the low pit fence): most likely
+  `GFS_PHYSIC1`, which still had the original track's layout. `trackgen.py` shrinks it 64 times in
+  x/z and moves it into the grass outside the track (not verified in game yet).
 - A rebuilt search tree with more triangles (1229) / nodes (789) loads fine.
 
 ## Related files
@@ -162,6 +165,9 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   track separates lanes with islands 500-900 units thick whose walls face into the island;
   `trackgen.py` builds the pit divider like that (600 units). Its walls end at the visible fence
   top (y = -450), so shots fired over it are not stopped by an invisible wall above the fence.
+- The computer players found the generated pit lane entry hard to take when the first branch gate
+  stood only at the start of the full-width lane; `trackgen.py` adds a branch gate across the
+  widening part of the entry ramp and of the exit ramp (narrower gates, per-gate width in `gates.py`).
 - The start/finish arch is the `GFS_START` mesh; `trackgen.py` copies it onto the new start line
   (its scene node position alone cannot rotate it) and hides the original.
 

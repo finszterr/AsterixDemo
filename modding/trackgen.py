@@ -540,6 +540,28 @@ def place_nodes(d, hide=True, sign=None):
     return bytes(d)
 
 
+def shrink_physic1(d, rows):
+    """Move the original track's GFS_PHYSIC1 walls out of the way.
+
+    They are a copy of the original walls that the game keeps for shots (and maybe the computer
+    players), so on a new track they are invisible walls in random places. The quads are shrunk
+    64 times in x/z (they stay vertical, with their normals) and put in the grass outside the track."""
+    d = bytearray(d)
+    _, _, G = sfp.material_table(bytes(d))
+    nodes, _ = sfp.scene_nodes(bytes(d), G)
+    n = next(n for n in nodes if n['name'] == 'GFS_PHYSIC1')
+    h = G + n['mesh']
+    nv = struct.unpack_from('<I', d, h + 4)[0]
+    for i in range(nv):
+        x, y, z = struct.unpack_from('<hhh', d, h + 0x38 + 8 * i)
+        struct.pack_into('<hhh', d, h + 0x38 + 8 * i, round(x / 64), y, round(z / 64))
+    xs = [p[0] for r in rows for p in (r[0], r[4])]
+    zs = [p[1] for r in rows for p in (r[0], r[4])]
+    struct.pack_into('<ii', d, n['offset'] + 8, round(max(xs) + GRASS_BORDER / 2), n['pos'][1])
+    struct.pack_into('<i', d, n['offset'] + 16, round((min(zs) + max(zs)) / 2))
+    return bytes(d)
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -604,17 +626,31 @@ def main():
         full = [i for i, f in enumerate(pit_full) if f]
         step_n = max(1, round(a.gate_spacing / (total / len(centre))))
         idx = full[step_n // 2::step_n] or full[len(full) // 2:len(full) // 2 + 1]
-        pts = [((rows[i][3][0] + rows[i][4][0]) / 2, (rows[i][3][1] + rows[i][4][1]) / 2) for i in idx]
+        # one more gate on the entry and on the exit ramp, across the widening part only, so the
+        # computer players turn into the narrower lane early instead of aiming at the divider end
+        ramp = [i for i, e in enumerate(extra) if 0 < e < pit['width'] - 1]
+        mid = pit['width'] * 0.6
+        entry = [i for i in ramp if (i + 1) % len(rows) in full or extra[(i + 1) % len(rows)] > extra[i]]
+        leave = [i for i in ramp if i not in entry]
+        near = lambda cand: min(cand, key=lambda i: abs(extra[i] - mid))
+        idx = ([near(entry)] if entry else []) + idx + ([near(leave)] if leave else [])
+
+        def point(i):
+            (x3, z3), (x4, z4) = rows[i][3], rows[i][4]
+            return ((x3 + x4) / 2, (z3 + z4) / 2, min(pit['width'], extra[i]) - 200)
+        pts = [point(i) for i in idx]
         A = max((k for k, sg in enumerate(g_arc) if sg <= pit['s0']), default=0)
         B = min((k for k, sg in enumerate(g_arc) if sg >= pit['s0'] + pit['length'] + 2 * RAMP), default=0)
         pit_gates = dict(points=pts, width=a.pit_width - 200, after=A, rejoin=B,
                          route=PIT_ROUTE, repair=len(pts) // 2)
+        print('pit gate widths:', [round(w) for *_, w in pts])
         print(f'pit lane: {pit["length"]:.0f} units at {pit["s0"]/total:.0%} of the lap, '
               f'{len(pts)} gates, branches off after gate {A}, rejoins at gate {B}')
     gb = gates.make_gates(gcentre, 2 * half_all - 200, pit_gates)
     open(os.path.join(a.out_dir, 'gate.dat'), 'wb').write(gb)
     d = open(a.template, 'rb').read()
     d = place_nodes(d, hide=not a.keep_scenery, sign=sign)
+    d = shrink_physic1(d, rows)
     d = build_physics(d, rows, extra, pit_full)
     meshes = build_visual(rows, extra, pit_full)
     items = [(f'GFS_NEW{k}',) + mb.encode() for k, mb in enumerate(meshes)]

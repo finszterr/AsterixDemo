@@ -82,7 +82,7 @@ def make_gates(centre, width, pit=None):
     """centre: closed loop of (x, z) game units, centre[0] = start/finish line.
 
     pit (optional): a branch route like the original repair lanes:
-      dict(points=[(x, z), ...] along the branch, width=..., after=index of the main gate
+      dict(points=[(x, z) or (x, z, width), ...] along the branch, width=..., after=index of the main gate
            where it branches off, rejoin=index of the main gate where it joins again,
            route=186, repair=index into points of the repair gate)
     The branch gates get route id `route`; the branch-off gate points to the first one as
@@ -109,11 +109,13 @@ def make_gates(centre, width, pit=None):
     if pit:
         pts, A, B = pit['points'], pit['after'], pit['rejoin']
         route = pit.get('route', 186)
+        widths = [c[2] if len(c) > 2 else pit['width'] for c in pts]
+        pts = [tuple(c[:2]) for c in pts]
         chain = [centre[A]] + pts + [centre[B]]
         d = recs[A]['dist']
         for k, c in enumerate(pts):
             prv, nxt = chain[k], chain[k + 2]
-            r = _gate(c, (nxt[0] - prv[0], nxt[1] - prv[1]), pit['width'])
+            r = _gate(c, (nxt[0] - prv[0], nxt[1] - prv[1]), widths[k])
             d += int(math.dist(chain[k], c)) // 16
             r.update(next=n + k + 1 if k + 1 < m else B, prev=n + k - 1 if k else A, dist=d, route=route)
             recs.append(r)
