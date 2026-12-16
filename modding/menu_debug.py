@@ -16,6 +16,8 @@ kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
 kernel32.OpenProcess.restype = wintypes.HANDLE
 kernel32.ReadProcessMemory.argtypes = [wintypes.HANDLE, wintypes.LPCVOID, wintypes.LPVOID,
                                        ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+kernel32.WriteProcessMemory.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.LPCVOID,
+                                        ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
 
 FIELDS = [                          # name, address, size
     ('page', 0x46fcb4, 1), ('item', 0x46fcb5, 1), ('built', 0x46fcb8, 1),
@@ -23,7 +25,18 @@ FIELDS = [                          # name, address, size
     ('count', 0x45fc28, 4), ('sel', 0x45fc2c, 4), ('init', 0x45fc30, 1),
     ('pad0', 0x472fb0, 16), ('pad1', 0x472ff8, 16),
     ('hook', 0x4398cd, 5),
+    ('page copy', 0x46fc48, 2),     # written by the menu input function (0x4395f0) every call
+    ('players', 0x479a6c, 4),       # written by it too
+    ('idle', 0x46fa7c, 4), ('mouse', 0x47246c, 4),
+    ('buttons', 0x47de08, 8),       # previous pad 0/1, current pad 0/1 (what the menus test)
+    ('mode', None, 4),              # config +0x894
 ]
+
+
+def pids():
+    out = subprocess.run(['tasklist', '/fi', 'imagename eq asterixpc.exe', '/fo', 'csv', '/nh'],
+                         capture_output=True, text=True).stdout
+    return [line for line in out.splitlines() if 'asterixpc' in line.lower()]
 
 
 def pid():
@@ -34,6 +47,11 @@ def pid():
         if len(parts) > 1 and parts[0].lower() == 'asterixpc.exe':
             return int(parts[1])
     return None
+
+
+def write(proc, addr, data):
+    got = ctypes.c_size_t()
+    return kernel32.WriteProcessMemory(proc, addr, data, len(data), ctypes.byref(got))
 
 
 def read(proc, addr, size):
@@ -50,11 +68,20 @@ def main():
     if not p:
         print('asterixpc.exe is not running')
         return
-    proc = kernel32.OpenProcess(0x0010 | 0x0400, False, p)
+    proc = kernel32.OpenProcess(0x0008 | 0x0010 | 0x0020 | 0x0400, False, p)
+    # test: set the menu pad to 0 and the page copy to 0x7777; the menu input function
+    # overwrites both every frame when it runs
+    print('marker written:', write(proc, 0x46fc5c, b'\0\0\0\0'), write(proc, 0x46fc48, b'\x77\x77'))
     last = None
     with open(LOG, 'w', encoding='utf-8') as log:
+        log.write(f'pid {p}, processes: {pids()}\n')
         while True:
-            state = {name: read(proc, addr, size) for name, addr, size in FIELDS}
+            state = {}
+            for name, addr, size in FIELDS:
+                if addr is None:
+                    cfg = read(proc, 0x46fa8c, 4)
+                    addr = cfg + 0x894 if cfg else 0
+                state[name] = read(proc, addr, size)
             if state['page'] is None:                   # the game has closed
                 break
             if state != last:
