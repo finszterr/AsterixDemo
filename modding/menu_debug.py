@@ -93,6 +93,28 @@ def main():
     # overwrites both every frame when it runs
     # init = 0: the track select input routine sets it back to 1 as soon as it runs past its
     # checks (main menu, CATAPULT CHASE selected); the item text routine only when the menu is rebuilt
+    # probe: count how far the track select input routine gets, in the running game only
+    # (stubs in the free tail of .text at 0x45ff00, counters at 0x45ffc0)
+    import struct
+    C = 0x45ffc0
+
+    def jmp(frm, to):
+        return b'\xe9' + struct.pack('<i', to - (frm + 5))
+    stubs, at = [], 0x45ff00
+    for counter, replaced, back in ((C, b'', 0x45fd8d),                      # entry
+                                    (C + 4, bytes.fromhex('8b1d28fc4500'), 0x45fdd6),   # past checks
+                                    (C + 8, bytes.fromhex('a32cfc4500'), 0x45fe2c)):    # key seen
+        code = b'\xff\x05' + struct.pack('<I', counter) + replaced
+        code += jmp(at + len(code), back)
+        stubs.append((at, code))
+        at += 32
+    ok = all(write(proc, a_, c_) for a_, c_ in stubs) and write(proc, C, bytes(12))
+    ok = ok and write(proc, 0x45fdd0, jmp(0x45fdd0, 0x45ff20) + b'\x90')
+    ok = ok and write(proc, 0x45fe27, jmp(0x45fe27, 0x45ff40))
+    ok = ok and write(proc, 0x4398ce, struct.pack('<i', 0x45ff00 - 0x4398d2))
+    kernel32.FlushInstructionCache(proc, None, 0)
+    print('probe installed:', bool(ok))
+    FIELDS.append(('probe entry/checked/key', C, 12))
     print('marker written:', write(proc, 0x46fc5c, b'\0\0\0\0'), write(proc, 0x46fc48, b'\x77\x77'),
           write(proc, 0x45fc30, b'\0'))
     last = None
