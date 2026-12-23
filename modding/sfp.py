@@ -7,6 +7,7 @@ import numpy as np
 
 PAGE_SIZE = 256 * 256 * 2          # one 256x256 16-bit texture page
 TEX_OFFSET = 0x30
+PIXEL_OFFSET = 0x2c                    # pixels of page 0; 12 more bytes come before every page
 
 
 def _names_header_at(d, o):
@@ -48,7 +49,7 @@ def texture_pages(d, count):
     """Texture pages as RGBA arrays (PS1-style BGR555, value 0 = transparent)."""
     out = []
     for i in range(count):
-        a = np.frombuffer(d[TEX_OFFSET + i*PAGE_SIZE:TEX_OFFSET + (i+1)*PAGE_SIZE], dtype='<u2').reshape(256, 256)
+        a = np.frombuffer(d, '<u2', 256 * 256, PIXEL_OFFSET + i * (PAGE_SIZE + 12)).reshape(256, 256)
         r = (a & 31) << 3
         g = ((a >> 5) & 31) << 3
         b = ((a >> 10) & 31) << 3

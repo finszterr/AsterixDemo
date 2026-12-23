@@ -12,7 +12,7 @@ The game always loads `data\catapu\bana.sfp`, `data.cp`, `gate.dat` and `var.asc
 | Offset | Content |
 |---|---|
 | `0x00` | `u32` file size, `u32` 1, `u32`, `u32`, then a 2001 timestamp and a few unknown fields |
-| `0x30` | **Texture pages**: N × 256×256 pixels, 16 bits/pixel (BGR555, `0x0000` = transparent, bit 15 = PS1 STP). Catapu: 11 pages |
+| `0x30` | **Texture pages**: N × 256×256 pixels, 16 bits/pixel (BGR555, `0x0000` = transparent, bit 15 = PS1 STP). Catapu: 11 pages. 12 more bytes come before every page, so the pixels of page k start at `0x2c + k * (0x20000 + 12)` |
 | after the pages | a little zero padding, then the **material name table**: `u32 size`, `u32 ?`, NUL-separated names (`GROUND1`, `WATER`, `BRO2`, `STAKET2`…) |
 | next | **Texture regions**, 12 bytes each: `u32 name offset, u16 page, u16 index on the page, u8 x, u8 y, u8 w, u8 h` (Catapu: 142) |
 | next | **Geometry chunk** (tag 4, runs to the end of the file), containing the tagged chunks below |
@@ -117,7 +117,12 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   through the fence; adding new ones stops it. A new wall works if it is like the original ones:
   a vertical quad (with A/B edge bytes) that **reaches below the ground** (the originals run from
   y = +1559 up to -180…-1579). A wall starting at ground level (y = 0) did not stop the catapult.
-- **The game ignores height**: the catapult moves in a plane. The whole drivable surface of the
+- **Hills**: with the exe patch `hills` the cars, shadows, dust and scattered rocks of custom tracks
+  follow the collision floor (surfaces other than 20) and the cars tilt with the slope. Wall tests
+  still use y = 0 for cars. Slopes up to ~17 % are used in `Brook Hollow`.
+- **Water**: 14 (the original puddles) slows the wheels like grass and splashes: use it for fords.
+  16 (the original river) swallows shots with a splash but does not slow cars: use it for ponds.
+- **Without the patch the game ignores height**: the catapult moves in a plane. The whole drivable surface of the
   original track is at y ≈ 0 (the bridge too); the catapult drove through raised ground.
 - The `GFS_PHYSIC1` mesh (129 vertical quads, a copy of the walls offset by the node position)
   and the gates in `gate.dat` do **not** bound the track: moving/narrowing them changed nothing.
@@ -199,6 +204,11 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   - `map <bana.sfp> <gate.dat> <data.cp> <out.png>`: top-down map with walls, gates and start grid
 - `trackgen.py` – a complete new track from a centre line, with pit lane (see the top of the file):
   `sample <out.obj>`, `build <centerline.obj> <folder>`.
+- `designs/<track>/` – sources of a track (centre line, terrain). Brook Hollow is built with
+  `py trackgen.py build "designs/Brook Hollow/centerline.obj" "../tracks/Brook Hollow" --terrain
+  "designs/Brook Hollow/terrain.json" --pit-length 5500 --pit-at 0.6 --pit-exit 8000 --exit-line 500`
+  (centre line: `py trackgen.py folded <out.obj>`). The oncoming lane lies 5200 beside yours, within
+  range of a shot.
 - `npc_sim.py <track folder>` – rough simulation of the computer drivers through the pit lane.
 - `../track_selector.pyw` – picks one of the `../tracks/<name>/` folders (bana.sfp, gate.dat,
   data.cp, map.png), copies it into `data/Catapu` and starts the game. New track:

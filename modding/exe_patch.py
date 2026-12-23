@@ -51,6 +51,10 @@ dual_screen
 shots_through_walls
     Custom tracks only: thrown projectiles pass every wall until they stop (see SW_CODE below).
 
+hills
+    Custom tracks only: catapults, shadows, dust and scattered rocks follow the height of the
+    collision floor, and catapults tilt with the slope (see _hills_patch below).
+
 second_keyboard_pad
     The pad reader (0x44e175) skips player 2 when its pad type equals player 1's
     (`cmp ax, [esi-0x4c]; je end`), so only one keyboard pad ever got input. The jump is NOPed,
@@ -427,6 +431,100 @@ def _shots_through_walls_patch():
         (SW_CODE, bytes(len(code)), code)]
 
 
+# Hills. The game keeps the catapults, shadows, wheel dust and the scattered rocks at y = 0. On the
+# custom tracks these places now use the height of the collision floor under them:
+#   - calls of setPosition(node, x, y, z, mode) with y = 0 (and spawnEffect(type, x, y, z, n), which
+#     has the same argument layout) go through `set`, which adds the floor height to y
+#   - the two parts of a catapult (its front and its cart) also get the pitch of the slope
+#   - spawnProjectile(type, position, n) in the scatter routine starts 400 above the floor
+# Object fields: position +0x10/14/18, forward vector x/z +0x34/+0x40, pitch +0x42 (65536 = 360
+# degrees), +3 bit 1 = rotation changed.
+GH_CODE = 0x45f9a0          # floor height routine (free up to TS_NAMES)
+HF_CODE = 0x45ff30
+SET_POSITION, SPAWN_EFFECT, SPAWN_PROJECTILE = 0x428980, 0x4198e0, 0x417bd0
+HF_CARS = (0x4127c4, 0x4128f1, 0x412bb3)
+HF_SET = (0x414ad6, 0x414b5a,                               # catapult shadows
+          0x41863a, 0x418b64, 0x418dfb, 0x419098, 0x41b75b, # shadows of projectiles / loose objects
+          0x4199a5)                                         # oil on the ground
+HF_EFFECT = (0x413080, 0x4131a1)                            # wheel dust and splashes
+
+
+def _hills_patch():
+    g = _Asm(GH_CODE)                                 # height(x, z) -> eax, 0 without a floor
+    g('ff742408'); g('ff742408')                      # push z; push x
+    g.jabs(0xe8, 0x4206e0)                            # find the collision cell -> 0x47d8c0
+    g('58'); g('5a')                                  # pop eax (x); pop edx (z)
+    g('50'); g('89e1')                                # room for the surface byte; ecx = its address
+    g('c1e004'); g('c1e204')                          # shl eax, 4; shl edx, 4
+    g('51'); g('6a14'); g('6a00'); g('52'); g('50')   # &surface, skip walls (20), y = 0, z, x
+    g('68', 0x47d8c0)
+    g.jabs(0xe8, 0x41de10)
+    g('83c41c')                                       # add esp, 0x1c
+    g('3dffffff7f'); g.j(0x75, 'floor')               # cmp eax, 0x7fffffff
+    g('31c0')
+    g.label('floor')
+    g('c1f804c3')                                     # sar eax, 4; ret
+    height, _ = g.assemble()
+    assert GH_CODE + len(height) <= TS_NAMES
+
+    a = _Asm(HF_CODE)
+    a.label('car')                                    # setPosition for a part of a catapult
+    a('833d', TS_SEL); a('00'); a.j(0x74, 'set')      # the original track: nothing to do
+    a('56'); a('8b742408')                            # push esi; esi = node
+    a('f60680'); a.j(0x75, 'obj')                     # its object
+    a('8b7614')
+    a.label('obj')
+    a('57'); a('31ff')                                # push edi; edi = 0
+    a('6a01')                                         # sign: first +, then -
+    a.label('side')
+    #   stack: sign, edi, esi, ret, node, x, y, z
+    a('0fbf4640'); a('c1f803'); a('0faf0424')         # eax = +-forward z / 8 (512 units)
+    a('0344241c'); a('50')                            # + z
+    a('0fbf4634'); a('c1f803'); a('0faf442404')       # eax = +-forward x / 8
+    a('03442418'); a('50')                            # + x
+    a.jabs(0xe8, GH_CODE)
+    a('5a'); a('5a')
+    a('f7df'); a('01c7')                              # edi = eax - edi
+    a('f71c24'); a.j(0x78, 'side')                    # neg sign; js: once more with -
+    a('58')
+    #   edi = height behind - height ahead, over 1024 units; angle = edi * 65536 / (2 pi * 1024)
+    a('6bff0a')                                       # imul edi, edi, 10
+    a('66897e42'); a('804e0302')                      # pitch, rotation changed
+    a('5f'); a('5e')
+    a.label('set')
+    a('b8', SET_POSITION); a.j(0xeb, 'add')
+    a.label('effect')
+    a('b8', SPAWN_EFFECT)
+    a.label('add')                                    # y += height(x, z), go on at eax
+    a('50')
+    a('833d', TS_SEL); a('00'); a.j(0x74, 'go')
+    a('ff742414'); a('ff742410')                      # push z; push x
+    a.jabs(0xe8, GH_CODE)
+    a('5a'); a('5a')
+    a('01442410')                                     # add [y], eax
+    a.label('go')
+    a('c3')                                           # jump to the pushed address
+    a.label('rock')                                   # spawnProjectile(type, &position, n)
+    a('833d', TS_SEL); a('00'); a.j(0x74, 'spawn')
+    a('8b442408'); a('ff7008'); a('ff30')             # eax = position; push z; push x
+    a.jabs(0xe8, GH_CODE)
+    a('5a'); a('5a')
+    a('2d90010000')                                   # sub eax, 400
+    a('8b542408'); a('894204')                        # position.y = eax
+    a.label('spawn')
+    a.jabs(0xe9, SPAWN_PROJECTILE)
+    code, labels = a.assemble()
+    assert HF_CODE + len(code) <= 0x460000
+
+    def call(va, target):
+        return b'\xe8' + struct.pack('<i', target - (va + 5))
+    return ([(va, call(va, SET_POSITION), call(va, labels['car'])) for va in HF_CARS] +
+            [(va, call(va, SET_POSITION), call(va, labels['set'])) for va in HF_SET] +
+            [(va, call(va, SPAWN_EFFECT), call(va, labels['effect'])) for va in HF_EFFECT] +
+            [(0x417b9d, call(0x417b9d, SPAWN_PROJECTILE), call(0x417b9d, labels['rock'])),
+             (GH_CODE, bytes(len(height)), height), (HF_CODE, bytes(len(code)), code)])
+
+
 PATCHES = {
     'two_player_without_joystick': [
         # va,       original bytes (call 0x44db70),  patched bytes (mov eax, 1)
@@ -442,6 +540,7 @@ PATCHES = {
     ],
     'dual_screen': _dual_screen_patch(),
     'shots_through_walls': _shots_through_walls_patch(),
+    'hills': _hills_patch(),
     'distinct_keyboard_schemes': [
         # .text VirtualSize 0x5e718 -> 0x5f000 (the routine lives in the section's zero tail)
         (0x400210, bytes.fromhex('18e70500'), bytes.fromhex('00f00500')),
