@@ -169,13 +169,17 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   their current height. A shot leaves at ~5000 units/s (plus the car's speed) forward and 1200 up,
   gravity is 4000 (0x41d360, 0x418130), so it lands after ~5000 units and is lower than 450 for
   the last part: walls ending at the fence top (-450) stopped shots fired from further away.
-  `trackgen.py` ends all walls at y = -100: cars are held, shots pass until they have nearly
-  landed. Shots that already roll on the ground still bounce off.
-- The computer players drive from gate middle to gate middle. Without a gate on the entry ramp they
-  aimed at the divider's end; with one in the middle of the widening part they swung out and hit
-  the outer wall. `trackgen.py` (`entry_gate`) picks the point with the gentlest turns that keeps
-  ~1200 units from the walls; the exit ramp needs no gate. A car's collision radius is 800, so the
-  lane is 3200 wide (2900 beside the divider); with 2400 they scraped the outer fence.
+  `trackgen.py` ends all walls at y = -100: cars are held, flying shots pass. Shots that have
+  landed roll at y = 0 and hit every wall, whatever its height, so the exe patch
+  `shots_through_walls` lets thrown projectiles ignore walls until they stop (custom tracks only;
+  checked by running the exe's own collision code on the track in an emulator, not in game).
+- The computer players (0x41d440, 0x41d800) aim at a random point within +-512/4096 of the next
+  gate's width around its racing line, steer at a limited rate and never brake for a turn; a
+  damaged one takes the alternative next gate when that has flag byte 2. In the bend after the
+  entry gate they slid into the outer fence. `trackgen.py` now makes the lane 4200 wide with 5500
+  long ramps, and the first lane gate's racing line lies 650 towards the divider. `npc_sim.py`
+  compares layouts. `entry_gate` picks the entry point with the gentlest turns that keeps ~1200
+  units from the walls; the exit ramp needs no gate.
 - The start/finish arch is the `GFS_START` mesh; `trackgen.py` copies it onto the new start line
   (its scene node position alone cannot rotate it) and hides the original.
 
@@ -195,6 +199,7 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   - `map <bana.sfp> <gate.dat> <data.cp> <out.png>`: top-down map with walls, gates and start grid
 - `trackgen.py` – a complete new track from a centre line, with pit lane (see the top of the file):
   `sample <out.obj>`, `build <centerline.obj> <folder>`.
+- `npc_sim.py <track folder>` – rough simulation of the computer drivers through the pit lane.
 - `../track_selector.pyw` – picks one of the `../tracks/<name>/` folders (bana.sfp, gate.dat,
   data.cp, map.png), copies it into `data/Catapu` and starts the game. New track:
   `trackgen.py build ... "../tracks/<name>"`.
@@ -235,6 +240,9 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   The dual_screen patch and `play_dual_screen.pyw` use this for two displays.
 - Keyboard state: DirectInput buffer at 0x472198 (previous frame 0x472298); pads at 0x472fb0,
   72 bytes each (type word: 2 = keyboard, 3 = joystick), mapped to button bits at 0x44e175.
+- **Shots through walls:** the two wall tests of projectiles (0x421584, 0x4186c4 -> 0x420fe0) go
+  through a check at 0x45ff00: on custom tracks a thrown projectile (thrower at +0x7c of its
+  record, 0 again once it stops) hits no wall. Rocks pushed by a car still bounce.
 - **Second keyboard pad:** the pad reader skipped player 2 when both pads had the same type, so
   only one keyboard pad got input; that jump (0x44e1c5) is NOPed.
 - **Distinct keyboard schemes:** CONFIGURE CONTROLS (0x430080) changes each player's scheme with

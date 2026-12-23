@@ -6,7 +6,7 @@ usage:
 
   py trackgen.py build <centerline.obj> <out_dir> [--road 3000] [--margin 700]
                        [--step 1500] [--gate-spacing 2500] [--reverse] [--keep-scenery]
-                       [--pit-length 9000] [--pit-width 3200] [--pit-at 0.55] [--no-pit]
+                       [--pit-length 9000] [--pit-width 4200] [--pit-at 0.55] [--no-pit]
         Writes <out_dir>/bana.sfp, gate.dat, data.cp and map.png. Copy the first three
         into data/Catapu (or put it in ../tracks/<name> and use ../track_selector.pyw) to play the track.
 
@@ -51,7 +51,9 @@ NEAR_DIST = 12000                       # polygons are ~1700 units; big ones fli
 GRASS_BORDER = 30000                    # grass field reaches this far beyond the track
 SHADE = (120, 120, 120)
 PIT_ROUTE = 186                         # route id of the branch gates (as the original repair lane)
-RAMP = 4000                             # length of the pit lane entry / exit widening
+RAMP = 5500                             # length of the pit lane entry / exit widening
+LANE_LINE = 650                         # the computer players aim this far from the lane's middle,
+                                        # towards the divider, at the first gate in the lane
 DIVIDER = 600                           # thickness of the fence island between road and pit lane
                                         # (the original islands are 500-900; walls back to back let
                                         # the catapult through)
@@ -622,7 +624,7 @@ def main():
     b.add_argument('--keep-scenery', action='store_true')
     b.add_argument('--no-pit', action='store_true')
     b.add_argument('--pit-length', type=float, default=9000, help='length of the separated pit lane')
-    b.add_argument('--pit-width', type=float, default=3200)
+    b.add_argument('--pit-width', type=float, default=4200)
     b.add_argument('--pit-at', type=float, default=0.55, help='preferred place, fraction of the lap')
     b.add_argument('--template', default=os.path.join(HERE, 'bana_original.sfp'))
     a = ap.parse_args()
@@ -675,13 +677,14 @@ def main():
         for i in idx:
             q, w = divider_sides(rows[i])[1], rows[i][4]
             pts.append(((q[0] + w[0]) / 2, (q[1] + w[1]) / 2, lane - 200))
+        pts[0] += (2048 + pit['side'] * LANE_LINE / pts[0][2] * 4096,)
         A = max((k for k, sg in enumerate(g_arc) if sg <= pit['s0']), default=0)
         B = min((k for k, sg in enumerate(g_arc) if sg >= pit['s0'] + pit['length'] + 2 * RAMP), default=0)
         after = pts[1] if len(pts) > 1 else gcentre[B]
         pts.insert(0, entry_gate(rows, extra, pit_full, gcentre[A - 1], gcentre[A], pts[0][:2], after[:2]))
         pit_gates = dict(points=pts, width=a.pit_width - 200, after=A, rejoin=B,
                          route=PIT_ROUTE, repair=len(pts) // 2)
-        print('pit gate widths:', [round(w) for *_, w in pts])
+        print('pit gate widths:', [round(p[2]) for p in pts])
         print(f'pit lane: {pit["length"]:.0f} units at {pit["s0"]/total:.0%} of the lap, '
               f'{len(pts)} gates, branches off after gate {A}, rejoins at gate {B}')
     gb = gates.make_gates(gcentre, 2 * half_all - 200, pit_gates)

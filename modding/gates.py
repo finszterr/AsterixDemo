@@ -82,7 +82,8 @@ def make_gates(centre, width, pit=None):
     """centre: closed loop of (x, z) game units, centre[0] = start/finish line.
 
     pit (optional): a branch route like the original repair lanes:
-      dict(points=[(x, z) or (x, z, width), ...] along the branch, width=..., after=index of the main gate
+      dict(points=[(x, z[, width[, racing line 0..4096]]), ...] along the branch, width=...,
+           after=index of the main gate
            where it branches off, rejoin=index of the main gate where it joins again,
            route=186, repair=index into points of the repair gate)
     The branch gates get route id `route`; the branch-off gate points to the first one as
@@ -110,6 +111,7 @@ def make_gates(centre, width, pit=None):
         pts, A, B = pit['points'], pit['after'], pit['rejoin']
         route = pit.get('route', 186)
         widths = [c[2] if len(c) > 2 else pit['width'] for c in pts]
+        lines = [c[3] if len(c) > 3 else 2048 for c in pts]
         pts = [tuple(c[:2]) for c in pts]
         chain = [centre[A]] + pts + [centre[B]]
         d = recs[A]['dist']
@@ -117,7 +119,8 @@ def make_gates(centre, width, pit=None):
             prv, nxt = chain[k], chain[k + 2]
             r = _gate(c, (nxt[0] - prv[0], nxt[1] - prv[1]), widths[k])
             d += int(math.dist(chain[k], c)) // 16
-            r.update(next=n + k + 1 if k + 1 < m else B, prev=n + k - 1 if k else A, dist=d, route=route)
+            r.update(next=n + k + 1 if k + 1 < m else B, prev=n + k - 1 if k else A, dist=d, route=route,
+                     line=round(lines[k]))
             recs.append(r)
         recs[n]['flags'][2] = 1
         recs[n + pit.get('repair', m // 2)]['flags'][3] = 1
@@ -129,7 +132,7 @@ def make_gates(centre, width, pit=None):
         rec = bytearray(64)
         rec[16], rec[17], rec[18], rec[19] = r['next'], r['prev'], r['alt_next'], r['alt_prev']
         struct.pack_into('<6i', rec, 20, *r['p'])
-        struct.pack_into('<hhhhh', rec, 44, *r['fwd'], r['dist'], r['width'], 2048)
+        struct.pack_into('<hhhhh', rec, 44, *r['fwd'], r['dist'], r['width'], r.get('line', 2048))
         rec[54], rec[55] = r['route'], r['alt_route']
         rec[56:64] = r['flags']
         out += rec

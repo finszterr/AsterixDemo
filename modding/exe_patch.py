@@ -48,6 +48,9 @@ dual_screen
     enables it in the running game: then both views use the 1-player projection squeezed to half
     width and the launcher stretches the game window over both displays.
 
+shots_through_walls
+    Custom tracks only: thrown projectiles pass every wall until they stop (see SW_CODE below).
+
 second_keyboard_pad
     The pad reader (0x44e175) skips player 2 when its pad type equals player 1's
     (`cmp ax, [esi-0x4c]; je end`), so only one keyboard pad ever got input. The jump is NOPed,
@@ -399,6 +402,31 @@ def _dual_screen_patch():
     ]
 
 
+# Thrown rocks, wheels, barrels and hay fly and roll through every wall of the custom tracks until
+# they stop. All wall tests of projectiles go through two calls of 0x420fe0(body, wanted position)
+# (0x421584 is shared with other loose objects, 0x4186c4 is for wheels only); with "no wall hit"
+# returned right away, the caller uses the wanted position as it is. A projectile is an entry of
+# the 50 x 0x80 byte array at [0x46f7f8], its body is at +8, its thrower at +0x7c (0 again once it
+# has stopped), so rocks that are only pushed by a car still bounce off the walls.
+SW_CODE = 0x45ff00
+
+
+def _shots_through_walls_patch():
+    a = _Asm(SW_CODE)
+    a('833d', TS_SEL); a('00'); a.j(0x74, 'wall')     # cmp dword [sel], 0: the original track
+    a('8b442404')                                     # mov eax, [esp+4]   (body)
+    a('89c1'); a('2b0d', 0x46f7f8)                    # ecx = body - projectiles
+    a('81f9', 50 * 0x80); a.j(0x73, 'wall')           # not a projectile (unsigned)
+    a('83787400'); a.j(0x74, 'wall')                  # cmp dword [body+0x74], 0: not thrown
+    a('31c0c3')                                       # return 0: no wall hit
+    a.label('wall')
+    a.jabs(0xe9, 0x420fe0)
+    code, _ = a.assemble()
+    call = lambda va, target: b'\xe8' + struct.pack('<i', target - (va + 5))
+    return [(va, call(va, 0x420fe0), call(va, SW_CODE)) for va in (0x421584, 0x4186c4)] + [
+        (SW_CODE, bytes(len(code)), code)]
+
+
 PATCHES = {
     'two_player_without_joystick': [
         # va,       original bytes (call 0x44db70),  patched bytes (mov eax, 1)
@@ -413,6 +441,7 @@ PATCHES = {
         (0x44e1c5, bytes.fromhex('0f8493020000'), bytes.fromhex('909090909090')),
     ],
     'dual_screen': _dual_screen_patch(),
+    'shots_through_walls': _shots_through_walls_patch(),
     'distinct_keyboard_schemes': [
         # .text VirtualSize 0x5e718 -> 0x5f000 (the routine lives in the section's zero tail)
         (0x400210, bytes.fromhex('18e70500'), bytes.fromhex('00f00500')),
