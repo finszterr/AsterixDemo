@@ -12,7 +12,7 @@ The game always loads `data\catapu\bana.sfp`, `data.cp`, `gate.dat` and `var.asc
 | Offset | Content |
 |---|---|
 | `0x00` | `u32` file size, `u32` 1, `u32`, `u32`, then a 2001 timestamp and a few unknown fields |
-| `0x30` | **Texture pages**: N × 256×256 pixels, 16 bits/pixel (BGR555, `0x0000` = transparent, bit 15 = PS1 STP). Catapu: 11 pages. 12 more bytes come before every page, so the pixels of page k start at `0x2c + k * (0x20000 + 12)` |
+| `0x30` | **Texture pages**: N × 256×256 pixels, 16 bits/pixel (BGR555, `0x0000` = transparent, bit 15 = PS1 STP). Catapu: 11 pages. Every page is a chunk: `u32 size, u32 3, u32 pixel format` (4), then the pixels, which start at `0x30 + k * (0x20000 + 12)`. With another format the game skips the page and everything drawn with it is invisible (`sfp.check_pages`) |
 | after the pages | a little zero padding, then the **material name table**: `u32 size`, `u32 ?`, NUL-separated names (`GROUND1`, `WATER`, `BRO2`, `STAKET2`…) |
 | next | **Texture regions**, 12 bytes each: `u32 name offset, u16 page, u16 index on the page, u8 x, u8 y, u8 w, u8 h` (Catapu: 142) |
 | next | **Geometry chunk** (tag 4, runs to the end of the file), containing the tagged chunks below |
@@ -225,7 +225,7 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   four lanes side by side with only low logs between them, two pit lanes (routes 186 and 121), ice,
   speed strips, mud and a jump over a pool, all from the terrain file.
   Bejgli Rush: `py trackgen.py build "designs/Bejgli Rush/centerline.obj" "../tracks/Bejgli Rush"
-  --terrain "designs/Bejgli Rush/terrain.json" --road 3200 --margin 650` (centre line: `spiral`, a
+  --terrain "designs/Bejgli Rush/terrain.json" --road 3200 --margin 650 --pit-width 3400` (centre line: `spiral`, a
   slice of bejgli: in along one arm, out between its turns, low logs between them). `"theme":
   "christmas"` repaints the textures and adds firs, snowmen, sleigh, snow and items (`christmas.py`);
   the items need the exe patch `track_items`.

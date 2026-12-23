@@ -876,9 +876,13 @@ def decorate(rows, terrain):
             christmas.fir(mb, x, H(x, z) + 60, z, rnd.uniform(1700, 3100), rnd.uniform(0, 6), lit=(k + i) % 4 == 0)
         builders.append(mb)
     out += [(f'GFS_NEWXMAS{k}',) + mb.encode() for k, mb in enumerate(builders) if mb.prims]
-    snow = christmas.cell('snow')
-    return out, {'GFX_ROCK': model(christmas.ball, 0, 0, 0, 165, snow),
-                 'GFX_ROCKBIG': model(christmas.ball, 0, 0, 0, 260, snow),
+
+    def snowball(mb, r):                                  # bluish, to stand out from the snowy ground
+        christmas.ball(mb, 0, 0, 0, r, christmas.cell('snow'))
+        mb.prims = [(kind, ids, [tuple(round(c * k) for c, k in zip(s, (0.55, 0.78, 1.0))) for s in shades], uv)
+                    for kind, ids, shades, uv in mb.prims]
+    return out, {'GFX_ROCK': model(snowball, 165),
+                 'GFX_ROCKBIG': model(snowball, 260),
                  'GFX_HEYBALLS': model(christmas.gift, 165, 'gift2')}
 
 
@@ -1282,6 +1286,7 @@ def main():
         more, replace = decorate(rows, terrain)
         items += more
     d = sfp.add_scene_meshes(d, items, replace=replace)
+    sfp.check_pages(d)
     print(f'{len(items)} new visible meshes, {sum(len(m.prims) for m in meshes)} polygons')
 
     open(os.path.join(a.out_dir, 'bana.sfp'), 'wb').write(d)

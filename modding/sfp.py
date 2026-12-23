@@ -7,7 +7,9 @@ import numpy as np
 
 PAGE_SIZE = 256 * 256 * 2          # one 256x256 16-bit texture page
 TEX_OFFSET = 0x30
-PIXEL_OFFSET = 0x2c                    # pixels of page 0; 12 more bytes come before every page
+PIXEL_OFFSET = 0x30                    # pixels of page 0; every page is a chunk with 12 bytes before
+                                       # its pixels: u32 size, u32 3, u32 pixel format
+PAGE_FORMAT = 4                        # 16-bit colour
 
 
 def _names_header_at(d, o):
@@ -56,6 +58,15 @@ def texture_pages(d, count):
         alpha = np.where(a == 0, 0, 255)
         out.append(np.dstack([r, g, b, alpha]).astype('uint8'))
     return out
+
+
+def check_pages(d):
+    """Raise if a texture page has another format than the original: the game would not load it, and
+    everything drawn with that page would be invisible."""
+    for i in range(material_table(d)[0]):
+        f = struct.unpack_from('<I', d, PIXEL_OFFSET - 4 + i * (PAGE_SIZE + 12))[0]
+        if f != PAGE_FORMAT:
+            raise ValueError(f'texture page {i} is damaged: format {f:#x}')
 
 
 def read_mesh(d, h):

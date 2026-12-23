@@ -59,17 +59,17 @@
   "pits": [
     {
       "at": [0, 14000],
-      "length": 2600,
-      "exit": 7000,
-      "entry_line": 800,
-      "exit_line": 1050
+      "length": 2000,
+      "exit": 6000,
+      "entry_line": 646,
+      "exit_line": 850
     },
     {
       "at": [10119, -3288],
-      "length": 2600,
-      "exit": 7000,
-      "entry_line": 800,
-      "exit_line": 1050
+      "length": 2000,
+      "exit": 6000,
+      "entry_line": 646,
+      "exit_line": 850
     }
   ]
 }
