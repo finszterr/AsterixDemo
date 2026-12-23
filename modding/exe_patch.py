@@ -435,13 +435,15 @@ def _shots_through_walls_patch():
 # custom tracks these places now use the height of the collision floor under them:
 #   - calls of setPosition(node, x, y, z, mode) with y = 0 (and spawnEffect(type, x, y, z, n), which
 #     has the same argument layout) go through `set`, which adds the floor height to y
-#   - the two parts of a catapult (its front and its cart) also get the pitch of the slope
-#   - spawnProjectile(type, position, n) in the scatter routine starts 400 above the floor
-# Object fields: position +0x10/14/18, forward vector x/z +0x34/+0x40, pitch +0x42 (65536 = 360
-# degrees), +3 bit 1 = rotation changed.
+#   - the two parts of a catapult (its front and its cart) also get the pitch and
+#     roll of the slope
+#   - spawnProjectile(type, position, n) in the scatter routine starts above the floor
+# Object fields: position +0x10/14/18, forward vector x/z +0x34/+0x40, right vector +0x30/+0x3c,
+# pitch +0x42, roll +0x58 (65536 = 360 degrees), +3 bit 1 = rotation changed.
 GH_CODE = 0x45f9a0          # floor height routine (free up to TS_NAMES)
-HF_CODE = 0x45ff30
+HF_CODE = 0x45ff2b
 SET_POSITION, SPAWN_EFFECT, SPAWN_PROJECTILE = 0x428980, 0x4198e0, 0x417bd0
+HF_MOVE = 0x412757         # the main part is moved sideways only; its height was set in slides and jumps
 HF_CARS = (0x4127c4, 0x4128f1, 0x412bb3)
 HF_SET = (0x414ad6, 0x414b5a,                               # catapult shadows
           0x41863a, 0x418b64, 0x418dfb, 0x419098, 0x41b75b, # shadows of projectiles / loose objects
@@ -464,24 +466,39 @@ def _hills_patch():
     g('31c0')
     g.label('floor')
     g('c1f804c3')                                     # sar eax, 4; ret
-    height, _ = g.assemble()
+    g.label('rock')                                   # spawnProjectile(type, &position, n)
+    g('833d', TS_SEL); g('00'); g.j(0x74, 'spawn')
+    g('8b442408'); g('ff7008'); g('ff30')             # eax = position; push z; push x
+    g.jabs(0xe8, GH_CODE)
+    g('5a'); g('5a')
+    g('8b542408'); g('014204')                        # position.y += height (gates are at -400)
+    g.label('spawn')
+    g.jabs(0xe9, SPAWN_PROJECTILE)
+    height, glabels = g.assemble()
     assert GH_CODE + len(height) <= TS_NAMES
 
     a = _Asm(HF_CODE)
+    a.label('move')                                   # (node, dx, 0, dz, 1) for the main part, from
+    a('833d', TS_SEL); a('00'); a.j(0x74, 'car')      # 0x412757: edi = its object, esi = car data
+    a('8b4710'); a('01442408')                        # x += position x
+    a('8b4718'); a('01442410')                        # z += position z
+    a('8b86d8000000'); a('8944240c')                  # y = height of a jump (0 or negative)
+    a('c644241402')                                   # mode 2: absolute
     a.label('car')                                    # setPosition for a part of a catapult
     a('833d', TS_SEL); a('00'); a.j(0x74, 'set')      # the original track: nothing to do
     a('56'); a('8b742408')                            # push esi; esi = node
     a('f60680'); a.j(0x75, 'obj')                     # its object
     a('8b7614')
     a.label('obj')
-    a('57'); a('31ff')                                # push edi; edi = 0
-    a('6a01')                                         # sign: first +, then -
+    a('57'); a('53'); a('6afc'); a('5b')              # push edi; push ebx; ebx = -4: right vector
+    a.label('axis')
+    a('31ff'); a('6a01')                              # edi = 0; sign: first +, then -
     a.label('side')
-    #   stack: sign, edi, esi, ret, node, x, y, z
-    a('0fbf4640'); a('c1f803'); a('0faf0424')         # eax = +-forward z / 8 (512 units)
-    a('0344241c'); a('50')                            # + z
-    a('0fbf4634'); a('c1f803'); a('0faf442404')       # eax = +-forward x / 8
-    a('03442418'); a('50')                            # + x
+    #   stack: sign, ebx, edi, esi, ret, node, x, y, z
+    a('0fbf441e40'); a('c1f803'); a('0faf0424')       # eax = +-vector z / 8 (512 units)
+    a('03442420'); a('50')                            # + z
+    a('0fbf441e34'); a('c1f803'); a('0faf442404')     # eax = +-vector x / 8
+    a('0344241c'); a('50')                            # + x
     a.jabs(0xe8, GH_CODE)
     a('5a'); a('5a')
     a('f7df'); a('01c7')                              # edi = eax - edi
@@ -489,8 +506,12 @@ def _hills_patch():
     a('58')
     #   edi = height behind - height ahead, over 1024 units; angle = edi * 65536 / (2 pi * 1024)
     a('6bff0a')                                       # imul edi, edi, 10
+    a('85db'); a.j(0x79, 'pitch')                     # test ebx, ebx; jns
+    a('f7df'); a('66897e58')                      # roll
+    a('31db'); a.j(0xeb, 'axis')                      # ebx = 0: forward vector
+    a.label('pitch')
     a('66897e42'); a('804e0302')                      # pitch, rotation changed
-    a('5f'); a('5e')
+    a('5b'); a('5f'); a('5e')
     a.label('set')
     a('b8', SET_POSITION); a.j(0xeb, 'add')
     a.label('effect')
@@ -504,24 +525,16 @@ def _hills_patch():
     a('01442410')                                     # add [y], eax
     a.label('go')
     a('c3')                                           # jump to the pushed address
-    a.label('rock')                                   # spawnProjectile(type, &position, n)
-    a('833d', TS_SEL); a('00'); a.j(0x74, 'spawn')
-    a('8b442408'); a('ff7008'); a('ff30')             # eax = position; push z; push x
-    a.jabs(0xe8, GH_CODE)
-    a('5a'); a('5a')
-    a('2d90010000')                                   # sub eax, 400
-    a('8b542408'); a('894204')                        # position.y = eax
-    a.label('spawn')
-    a.jabs(0xe9, SPAWN_PROJECTILE)
     code, labels = a.assemble()
     assert HF_CODE + len(code) <= 0x460000
 
     def call(va, target):
         return b'\xe8' + struct.pack('<i', target - (va + 5))
-    return ([(va, call(va, SET_POSITION), call(va, labels['car'])) for va in HF_CARS] +
+    return ([(HF_MOVE, call(HF_MOVE, SET_POSITION), call(HF_MOVE, labels['move']))] +
+            [(va, call(va, SET_POSITION), call(va, labels['car'])) for va in HF_CARS] +
             [(va, call(va, SET_POSITION), call(va, labels['set'])) for va in HF_SET] +
             [(va, call(va, SPAWN_EFFECT), call(va, labels['effect'])) for va in HF_EFFECT] +
-            [(0x417b9d, call(0x417b9d, SPAWN_PROJECTILE), call(0x417b9d, labels['rock'])),
+            [(0x417b9d, call(0x417b9d, SPAWN_PROJECTILE), call(0x417b9d, glabels['rock'])),
              (GH_CODE, bytes(len(height)), height), (HF_CODE, bytes(len(code)), code)])
 
 

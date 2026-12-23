@@ -118,7 +118,9 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   a vertical quad (with A/B edge bytes) that **reaches below the ground** (the originals run from
   y = +1559 up to -180…-1579). A wall starting at ground level (y = 0) did not stop the catapult.
 - **Hills**: with the exe patch `hills` the cars, shadows, dust and scattered rocks of custom tracks
-  follow the collision floor (surfaces other than 20) and the cars tilt with the slope. Wall tests
+  follow the collision floor (surfaces other than 20) and the cars tilt with the slope. The main part of a
+  catapult is only moved sideways (0x412757); its height was set in slides and jumps alone, so
+  that call is patched too. The floor must be split like the visible road, or cars sink in on crests. Wall tests
   still use y = 0 for cars. Slopes up to ~17 % are used in `Brook Hollow`.
 - **Water**: 14 (the original puddles) slows the wheels like grass and splashes: use it for fords.
   16 (the original river) swallows shots with a splash but does not slow cars: use it for ponds.

@@ -336,6 +336,16 @@ def intersect(subject, clip):
     return subject
 
 
+def strips(terrain):
+    """Number of strips the road is split into, across."""
+    return 4 if terrain else 2
+
+
+def across(p, q, m):
+    """m + 1 points from p to q."""
+    return [(p[0] + (q[0] - p[0]) * k / m, p[1] + (q[1] - p[1]) * k / m) for k in range(m + 1)]
+
+
 def fords(rows, terrain):
     """For each row segment: does it lie in water?"""
     n = len(rows)
@@ -460,17 +470,22 @@ def build_visual(rows, extra, pit_full, terrain):
             j = (i + 1) % n
             a, b = rows[i], rows[j]
             va, vb = (v0, vm) if i % 2 == 0 else (vm, v1)
-            # main road in two halves across (keeps the polygons small)
-            ma = ((a[1][0] + a[2][0]) / 2, (a[1][1] + a[2][1]) / 2)
-            mbp = ((b[1][0] + b[2][0]) / 2, (b[1][1] + b[2][1]) / 2)
-            road(mb, [a[1], ma], [b[1], mbp], 0, 1, va, vb, u0, um, ford[i])
-            road(mb, [ma, a[2]], [mbp, b[2]], 0, 1, va, vb, um, u1, ford[i])
+            # main road in strips (keeps the polygons small; the floor uses the same on hills)
+            m = strips(terrain)
+            pa, pb = across(a[1], a[2], m), across(b[1], b[2], m)
+            us = [round(u0 + (u1 - u0) * k / m) if m > 2 else (u0, um, u1)[k] for k in range(m + 1)]
+            for k in range(m):
+                road(mb, pa, pb, k, k + 1, va, vb, us[k], us[k + 1], ford[i])
             # grass strips between the road and the walls (the grass field leaves the corridor out)
             for k in (0, 2):
                 ground(mb, [a[k], a[k+1], b[k+1], b[k]],
                        [(gu0, gv0), (gu0 + 30, gv0), (gu0 + 30, gv1), (gu0, gv1)], GRASS_TEX, ford[i])
             if extra[i] > 0 or extra[j] > 0:                # pit lane
-                road(mb, a, b, 3, 4, va, vb, u0, u1, ford[i])
+                m = strips(terrain) if terrain else 1
+                pa, pb = across(a[3], a[4], m), across(b[3], b[4], m)
+                for k in range(m):
+                    road(mb, pa, pb, k, k + 1, va, vb, round(u0 + (u1 - u0) * k / m),
+                         round(u0 + (u1 - u0) * (k + 1) / m), ford[i])
             fence(mb, a, b, 0)
             fence(mb, a, b, 4)
             if pit_full[i] and pit_full[j]:              # the divider island: a fence on each face
@@ -713,7 +728,10 @@ def build_physics(d, rows, extra, pit_full, terrain, field):
         for k, surf in ((0, 12), (1, 11), (2, 12), (3, 11)):
             if k == 3 and extra[i] == 0 and extra[j] == 0:
                 continue
-            face([(x, H(x, z), z) for x, z in (a[k], a[k+1], b[k+1], b[k])], FORD if ford[i] else surf, 'up')
+            m = strips(terrain) if terrain and surf == 11 else 1
+            pa, pb = across(a[k], a[k+1], m), across(b[k], b[k+1], m)
+            for c in range(m):
+                face([(x, H(x, z), z) for x, z in (pa[c], pa[c+1], pb[c+1], pb[c])], FORD if ford[i] else surf, 'up')
         out0 = (a[0][0] - a[1][0], a[0][1] - a[1][1])
         out4 = (a[3][0] - a[2][0], a[3][1] - a[2][1])
         wall(a, b, 0, out0)
