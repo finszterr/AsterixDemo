@@ -48,6 +48,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import sfp      # noqa: E402
 import gates    # noqa: E402
+import christmas    # noqa: E402
 
 # texture choices: (page, flags, u0, u1, v0, v1), inside the regions of the material table
 ROAD_TEX = (7, 0, 2, 125, 2, 125)       # GEGGAMOJJA: sand road with grass edges, repeats along v
@@ -197,6 +198,38 @@ def serpentine(path):
     print(f'{len(pts)} points -> {path}')
 
 
+def spiral(path):
+    """A slice of bejgli: one lane winds inwards, turns around in the middle and winds outwards
+    between its own turns; a hairpin outside joins the two. Neighbours drive in opposite directions."""
+    gap, pi = 5600, math.pi
+    pts = []
+    for k in range(400, -1, -1):                          # inwards
+        a = pi + 2 * pi * k / 400
+        t = max(0.0, (a / pi - 2.6) / 0.4)
+        r = gap * a / pi + 600 * t * t * (3 - 2 * t)
+        pts.append((r * math.cos(a), r * math.sin(a)))
+    pts += [(-gap / 2 + gap / 2 * math.cos(pi - pi * k / 40), gap / 2 * math.sin(pi - pi * k / 40)) for k in range(1, 40)]
+    pts += [(gap / 2 + gap / 2 * math.cos(pi + pi * k / 40), gap / 2 * math.sin(pi + pi * k / 40)) for k in range(41)]
+    for k in range(1, 201):                               # outwards
+        a = pi + pi * k / 200
+        pts.append((gap * a / pi * math.cos(a + pi), gap * a / pi * math.sin(a + pi)))
+    end = (gap + 600) / 2
+    pts += [(-2 * gap - end + end * math.cos(-pi * k / 40), end * math.sin(-pi * k / 40)) for k in range(1, 40)]
+    pts = gates.resample(pts, 500)
+    for _ in range(12):
+        n = len(pts)
+        pts = [tuple((pts[i-1][k] + 2 * pts[i][k] + pts[(i+1) % n][k]) / 4 for k in (0, 1)) for i in range(n)]
+    # start on the way out, above the middle
+    i0 = min(range(len(pts)), key=lambda i: math.dist(pts[i], (0, 1.5 * gap)))
+    pts = pts[i0:] + pts[:i0]
+    with open(path, 'w') as f:
+        f.write('o CENTERLINE\n')
+        for x, z in pts:
+            f.write(f'v {x/100:.2f} 0 {z/100:.2f}\n')
+        f.write('l ' + ' '.join(str(i + 1) for i in range(len(pts))) + ' 1\n')
+    print(f'{len(pts)} points -> {path}')
+
+
 class Terrain:
     """Ground height and water from a JSON file (game units, +y is down, all parts optional):
 
@@ -211,9 +244,16 @@ class Terrain:
                                                   to x, z: `rows` road segments long, strips s0..s1-1
                                                   of 4 across (0 = side away from the pit lanes)
      "ramps": [[x, z, height], ...]               plank ramp across the road with a jump at its top
-     "pits": [{"at": [x, z], "length": 5000, "exit": 5500, "exit_line": 0}, ...]
+     "pits": [{"at": [x, z], "length": 5000, "exit": 5500, "entry_line": 0, "exit_line": 0}, ...]
                                                   pit lanes by the start of their entry ramp (one or
-                                                  two, instead of the --pit options)}"""
+                                                  two, instead of the --pit options)
+     "theme": "christmas"                         snow everywhere, see christmas.py; with it:
+     "items": [[kind, x, z, across], ...]         bejgli, star or gift to collect on the road at the
+                                                  point nearest to x, z; across: -1..1 (at most 8 of
+                                                  a kind; need the exe patch track_items)
+     "firs": 40, "big_tree": [x, z, height]       fir trees around the track, a decorated one
+     "snowmen": [[x, z, height], ...]             they look at the nearest piece of road
+     "sleigh": [x, z, height], "snowfall": true   flies around this point; falling snow}"""
 
     def __init__(self, path=None):
         t = json.load(open(path)) if path else {}
@@ -222,6 +262,7 @@ class Terrain:
         self.stones, self.forest = t.get('stones', []), t.get('forest')
         self.logs, self.pits = t.get('logs', False), t.get('pits', [])
         self.patches, self.ramps = t.get('patches', []), t.get('ramps', [])
+        self.theme, self.extras = t.get('theme'), t
         self.surfaces, self.crests = {}, []               # filled by place()
         self.water = []
         for w in t.get('water', []):
@@ -779,6 +820,68 @@ def forest(rows, terrain, n=40, height=3000):
     return out
 
 
+def decorate(rows, terrain):
+    """Models of the Christmas theme: ([(name, position, mesh)], {existing model: new mesh})."""
+    H, t, rnd = terrain.y, terrain.extras, random.Random(24)
+    out = []
+
+    def model(draw, *a, **k):
+        mb = MeshBuilder()
+        draw(mb, *a, **k)
+        return sfp.encode_mesh(mb.verts, mb.uvs, mb.prims)
+    kinds = {'bejgli': ('A', model(christmas.bejgli)), 'star': ('B', model(christmas.star, 0, 0, 0, 380)),
+             'gift': ('C', model(christmas.gift))}
+    count = collections.Counter()
+    for kind, x, z, side in t.get('items', []):
+        r = min(rows, key=lambda r: math.dist(mid(r), (x, z)))
+        k = 0.5 + side / 2
+        p = [r[1][m] + (r[2][m] - r[1][m]) * k for m in (0, 1)]
+        letter, mesh = kinds[kind]
+        if count[letter] == 8:
+            raise ValueError('at most 8 items of a kind')
+        out.append((f'GFX_ITEM{letter}{count[letter]}', (round(p[0]), round(H(*p)) - 480, round(p[1])), mesh))
+        count[letter] += 1
+    if t.get('sleigh'):
+        x, z, h = t['sleigh']
+        out.append(('GFX_SLEIGH', (x, -h, z), model(christmas.sleigh)))
+    if t.get('snowfall'):
+        tiles = [model(christmas.snow_tile, rnd) for _ in range(4)]
+        for k in range(8):                                # out of sight until the race puts them in place
+            out.append((f'GFX_SNOW{k}', (0, 90000, 0), tiles[k % 4]))
+    walls = [q for r in rows for q in (r[0], r[4], mid(r))]
+    clear = lambda p: min(math.dist(p, q) for q in walls)
+    places = [tuple(m[:2]) for m in t.get('snowmen', [])] + ([tuple(t['big_tree'][:2])] if t.get('big_tree') else [])
+    mb = MeshBuilder()
+    for x, z, h in t.get('snowmen', []):
+        q = min((mid(r) for r in rows), key=lambda q: math.dist(q, (x, z)))
+        christmas.snowman(mb, x, H(x, z), z, h, math.atan2(q[0] - x, q[1] - z))
+    builders = [mb]
+    if t.get('big_tree'):
+        x, z, h = t['big_tree']
+        mb = MeshBuilder()
+        christmas.big_tree(mb, x, H(x, z), z, h)
+        christmas.heap(mb, x, H(x, z), z, rnd)
+        builders.append(mb)
+    xs, zs = [q[0] for q in walls], [q[1] for q in walls]
+    trees = []
+    while len(trees) < t.get('firs', 0):
+        p = (rnd.uniform(min(xs) - 7000, max(xs) + 7000), rnd.uniform(min(zs) - 7000, max(zs) + 7000))
+        if 1300 < clear(p) < 6500 and all(math.dist(p, q) > 1500 for q in trees) and \
+                all(math.dist(p, q) > 2600 for q in places):
+            trees.append(p)
+    trees.sort(key=lambda p: math.atan2(p[1] - sum(zs) / len(zs), p[0] - sum(xs) / len(xs)))
+    for k in range(0, len(trees), 6):
+        mb = MeshBuilder()
+        for i, (x, z) in enumerate(trees[k:k + 6]):
+            christmas.fir(mb, x, H(x, z) + 60, z, rnd.uniform(1700, 3100), rnd.uniform(0, 6), lit=(k + i) % 4 == 0)
+        builders.append(mb)
+    out += [(f'GFS_NEWXMAS{k}',) + mb.encode() for k, mb in enumerate(builders) if mb.prims]
+    snow = christmas.cell('snow')
+    return out, {'GFX_ROCK': model(christmas.ball, 0, 0, 0, 165, snow),
+                 'GFX_ROCKBIG': model(christmas.ball, 0, 0, 0, 260, snow),
+                 'GFX_HEYBALLS': model(christmas.gift, 165, 'gift2')}
+
+
 def standing_stone(mb, x, y, z, h, turn):
     """A menhir: seven sides, widest at a third of its height, ending in a blunt tip."""
     _, _, u0, u1, v0, v1 = STONE_TEX
@@ -967,7 +1070,7 @@ def build_physics(d, rows, extra, pit_full, terrain, field):
     return bytes(out)
 
 
-def start_gate_mesh(d, frame, half_all):
+def start_gate_mesh(d, frame, half_all, text=False):
     """The original start/finish arch (GFS_START), moved onto the new start line.
 
     Its legs stand outside the fence; the banner in the middle keeps its size."""
@@ -992,6 +1095,17 @@ def start_gate_mesh(d, frame, half_all):
     mb.verts = [tuple(round(c) for c in v) for v in world]
     mb.uvs = uvs
     mb.prims = [(k, idx, [tuple(c) for c in cols], uv) for k, idx, cols, uv, _ in prims]
+    if text:                                              # writing on the banner: readable for arriving cars
+        page, x, y, w, h = next(r[1:] for r in sfp.material_table(d)[1] if r[0] == 'START')
+        mb.uvs = list(uvs)
+        for k, (kind, idx, cols, uv) in enumerate(mb.prims):
+            pg, fl, c = uvs[uv]
+            a, b, e = (mb.verts[i] for i in idx[:3])
+            u, v = [b[i] - a[i] for i in range(3)], [e[i] - a[i] for i in range(3)]
+            n = (u[1]*v[2] - u[2]*v[1], u[0]*v[1] - u[1]*v[0])
+            if pg == page and all(y <= q[1] <= y + h for q in c[:3]) and n[0]*nfx + n[1]*nfz < 0:
+                mb.uvs.append((pg, fl, [(min(255, max(0, 2*x + w - 1 - q[0])), q[1]) for q in c]))
+                mb.prims[k] = (kind, idx, cols, len(mb.uvs) - 1)
     return mb.encode()
 
 
@@ -1046,6 +1160,7 @@ def main():
     s.add_argument('out_obj')
     sub.add_parser('folded').add_argument('out_obj')
     sub.add_parser('serpentine').add_argument('out_obj')
+    sub.add_parser('spiral').add_argument('out_obj')
     b = sub.add_parser('build')
     b.add_argument('obj')
     b.add_argument('out_dir')
@@ -1072,8 +1187,8 @@ def main():
         folded(a.out_obj)
         return
 
-    if a.cmd == 'serpentine':
-        serpentine(a.out_obj)
+    if a.cmd in ('serpentine', 'spiral'):
+        (serpentine if a.cmd == 'serpentine' else spiral)(a.out_obj)
         return
 
     terrain = Terrain(a.terrain)
@@ -1089,7 +1204,7 @@ def main():
     side = -1 if signed_area(centre) > 0 else 1
     if terrain.pits:
         pits = [dict(side=side, width=a.pit_width, length=p['length'], exit=p.get('exit', RAMP),
-                     exit_line=p.get('exit_line', 0),
+                     exit_line=p.get('exit_line', 0), entry_line=p.get('entry_line', 0),
                      s0=s_arc[min(range(len(centre)), key=lambda i: math.dist(centre[i], p['at']))])
                 for p in terrain.pits]
     elif not a.no_pit:
@@ -1140,6 +1255,8 @@ def main():
             pts[-1] = pts[-1][:3] + (2048 + pit['side'] * pit['exit_line'] / pts[-1][2] * 4096,)
         after = pts[1] if len(pts) > 1 else gcentre[B]
         pts.insert(0, entry_gate(rows, extra, pit_full, gcentre[A - 1], gcentre[A], pts[0][:2], after[:2]))
+        if pit.get('entry_line'):
+            pts[0] = pts[0][:3] + (2048 + pit['side'] * pit['entry_line'] / pts[0][2] * 4096,)
         pit_gates.append(dict(points=pts, width=a.pit_width - 200, after=A, rejoin=B,
                               route=route, repair=len(pts) // 2))
         print('pit gate widths:', [round(p[2]) for p in pts])
@@ -1150,15 +1267,21 @@ def main():
     d = open(a.template, 'rb').read()
     if terrain.patches:
         d = paint_textures(d)
+    if terrain.theme:
+        d = christmas.paint(d)
     d = place_nodes(d, hide=not a.keep_scenery, signs=signs, H=terrain.y)
     d = shrink_physic1(d, rows)
     meshes, field = build_visual(rows, extra, pit_full, terrain)
     d = build_physics(d, rows, extra, pit_full, terrain, field)
     items = [(f'GFS_NEW{k}',) + mb.encode() for k, mb in enumerate(meshes)]
     start = gates.gate_frame(gates.read_gates(os.path.join(a.out_dir, 'gate.dat'))[0])
-    arch, mesh = start_gate_mesh(open(a.template, 'rb').read(), start, half_all)
+    arch, mesh = start_gate_mesh(open(a.template, 'rb').read(), start, half_all, bool(terrain.theme))
     items.append(('GFS_NEWSTART', (arch[0], arch[1] + round(terrain.y(*start[:2])), arch[2]), mesh))
-    d = sfp.add_scene_meshes(d, items)
+    replace = None
+    if terrain.theme:
+        more, replace = decorate(rows, terrain)
+        items += more
+    d = sfp.add_scene_meshes(d, items, replace=replace)
     print(f'{len(items)} new visible meshes, {sum(len(m.prims) for m in meshes)} polygons')
 
     open(os.path.join(a.out_dir, 'bana.sfp'), 'wb').write(d)

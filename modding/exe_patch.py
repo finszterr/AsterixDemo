@@ -65,6 +65,11 @@ track_surfaces
     New ground types for custom tracks: ice, speed strips and jump ramps; oil lies on the slope.
     Needs `hills`.
 
+track_items
+    Collectable items, scatter and power shots, a flying sleigh and snowfall on the custom tracks
+    whose bana.sfp has the models for them (see items_asm.py). Needs `more_objects`, `hills` and
+    `track_surfaces`.
+
 second_keyboard_pad
     The pad reader (0x44e175) skips player 2 when its pad type equals player 1's
     (`cmp ax, [esi-0x4c]; je end`), so only one keyboard pad ever got input. The jump is NOPed,
@@ -79,6 +84,8 @@ distinct_keyboard_schemes
 """
 import struct
 import sys
+
+import items_code
 
 BASE = 0x400000          # image base; .text file offset == RVA for this exe
 
@@ -702,6 +709,22 @@ def _track_surfaces_patch():
         (SURF_CODE, bytes(len(code)), code), (SURF_HIT, bytes(len(hit)), hit), (SURF_OIL, bytes(len(oil)), oil)]
 
 
+# The items (items_asm.py) live behind the relocations: .reloc ends with 3.5 KB of zeros. The game is
+# always loaded at its own address, so that section is free to become ordinary memory.
+def _track_items_patch():
+    call = lambda va, target: b'\xe8' + struct.pack('<i', target - (va + 5))
+    c = items_code
+    return [
+        (0x4002b0, struct.pack('<I', 0x14246), struct.pack('<I', 0x15000)),        # .reloc: size
+        (0x4002cc, struct.pack('<I', 0x42000040), struct.pack('<I', 0xe0000040)),  # and access
+        (c.ORG, bytes(len(c.CODE)), c.CODE),
+        (0x4140cd, call(0x4140cd, 0x417800), call(0x4140cd, c.RESET)),
+        (0x414a11, call(0x414a11, 0x41b590), call(0x414a11, c.UPDATE)),
+        (0x41c9ff, call(0x41c9ff, 0x419400), call(0x41c9ff, c.THROW)),
+        (0x41ca87, call(0x41ca87, 0x419400), call(0x41ca87, c.THROW)),
+    ]
+
+
 PATCHES = {
     'two_player_without_joystick': [
         # va,       original bytes (call 0x44db70),  patched bytes (mov eax, 1)
@@ -721,6 +744,7 @@ PATCHES = {
     'track_settings': _track_settings_patch(),
     'more_objects': _more_objects_patch(),
     'track_surfaces': _track_surfaces_patch(),
+    'track_items': _track_items_patch(),
     'distinct_keyboard_schemes': [
         # .text VirtualSize 0x5e718 -> 0x5f000 (the routine lives in the section's zero tail)
         (0x400210, bytes.fromhex('18e70500'), bytes.fromhex('00f00500')),
@@ -740,9 +764,14 @@ PATCHES = {
 }
 
 
+def offset(va):
+    """File offset: the same as the address, except for .reloc."""
+    return va - BASE if va < 0x48d000 else va - 0x48d000 + 0x72000
+
+
 def state(data, va, orig, new, older=()):
     """older: bytes written by earlier versions of this patch; apply upgrades them."""
-    cur = bytes(data[va - BASE:va - BASE + len(orig)])
+    cur = bytes(data[offset(va):offset(va) + len(orig)])
     if cur == orig:
         return 'original'
     if cur == new:
@@ -767,7 +796,7 @@ def main():
             print(f'{name}: {"/".join(sorted(states))}')
             continue
         for va, orig, new, *_ in sites:
-            data[va - BASE:va - BASE + len(orig)] = new if cmd == 'apply' else orig
+            data[offset(va):offset(va) + len(orig)] = new if cmd == 'apply' else orig
         print(f'{name}: {"applied" if cmd == "apply" else "reverted"}')
     if cmd != 'status':
         open(path, 'wb').write(data)

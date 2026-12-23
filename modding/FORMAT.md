@@ -224,7 +224,14 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   --terrain "designs/Timber Twist/terrain.json" --road 3200 --margin 650` (centre line: `serpentine`);
   four lanes side by side with only low logs between them, two pit lanes (routes 186 and 121), ice,
   speed strips, mud and a jump over a pool, all from the terrain file.
+  Bejgli Rush: `py trackgen.py build "designs/Bejgli Rush/centerline.obj" "../tracks/Bejgli Rush"
+  --terrain "designs/Bejgli Rush/terrain.json" --road 3200 --margin 650` (centre line: `spiral`, a
+  slice of bejgli: in along one arm, out between its turns, low logs between them). `"theme":
+  "christmas"` repaints the textures and adds firs, snowmen, sleigh, snow and items (`christmas.py`);
+  the items need the exe patch `track_items`.
   Menhir Meadows: `py trackgen.py build "designs/Menhir Meadows/centerline.obj" "../tracks/Menhir Meadows"`.
+- `items_asm.py` - source of that patch; running it writes `items_code.py` (needs the package
+  keystone-engine; applying the patch does not).
 - `npc_sim.py <track folder>` – rough simulation of the computer drivers through the pit lanes and
   around the main route.
 - `../track_selector.pyw` – picks one of the `../tracks/<name>/` folders (bana.sfp, gate.dat,
@@ -276,3 +283,17 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   that player's own pad, but both started on scheme 0 (arrows), so they always moved together. A
   routine in the zero tail of .text (0x45f720, hooked at 0x43021c) keeps the two schemes different
   while both pads are keyboards. String IDs: 0x2800000 + group*0x400 + index in `english.lng`.
+- **Items (`track_items`):** code in the zero space after .reloc (0x4a1250, section enlarged and
+  made executable), called at the race reset (0x4140cd), every frame (0x414a11) and at both throws
+  (0x41c9ff, 0x41ca87). It looks for scene nodes by name and does nothing for those it does not find:
+  `GFX_ITEMA0..7` bejgli: for 15 s every shot sends four walnuts along (8 and 16 degrees to both sides);
+  `GFX_ITEMB0..7` star: shots fly 1.75 times as fast for 15 s;
+  `GFX_ITEMC0..7` surprise gift, one of: speed potion, shield, scatter shots, power shots, the
+  driver's own catapult hops up high, all other catapults spin around;
+  `GFX_SLEIGH` flies circles (radius 9000, 36 s) and drops a money bag or potion every 15 s;
+  `GFX_SNOW0..3` / `4..7` snow around player 1 / 2 (tiles of 8192 x 8192 that repeat every 1024 in
+  height). A collected item floats above the catapult, and is back in its place 6 s after its effect
+  has ended. Computer players collect them too.
+- **Movable models:** scene nodes of kind 0x23 (`GFX_`) with the parent WLD_MAIN can be moved with
+  0x428980 (position) and 0x428bb0 (rotation); 0x428eb0 finds a node by name. The node pool of the
+  race holds 400 KB (~120 bytes a node), meshes are allocated from the heap.

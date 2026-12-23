@@ -312,8 +312,11 @@ def _chunk(d, o):
     return struct.unpack_from('<II', d, o)
 
 
-def add_scene_meshes(d, items, parent='WLD_MAIN'):
+def add_scene_meshes(d, items, parent='WLD_MAIN', replace=None):
     """Append static meshes as new scene nodes. items: [(name, (x, y, z), mesh_bytes)].
+
+    Names starting with GFX_ become models, which the game can move. replace: {name: mesh_bytes}
+    gives existing models a new mesh.
 
     Nodes are inserted before the last node (WLD_MAIN); only its index changes.
     Faces must be counter-clockwise seen from above in x/z (quads in 0,1,3,2 order),
@@ -333,6 +336,17 @@ def add_scene_meshes(d, items, parent='WLD_MAIN'):
     meshes = bytearray(d[c5 + 8:c7])
     pname = names.index(parent.encode() + b'\0')
     new_nodes = []
+    for name, mb in (replace or {}).items():
+        noff = (b'\0' + names).index(b'\0' + name.encode() + b'\0')
+        hits = [o for o in range(0, len(nodes), 48) if struct.unpack_from('<I', nodes, o + 40)[0] == noff]
+        if not hits:
+            raise ValueError(f'no node {name}')
+        for o in hits:
+            struct.pack_into('<I', nodes, o + 4, len(meshes))
+            nv = struct.unpack_from('<I', mb, 4)[0]
+            struct.pack_into('<I', nodes, o + 36, max(int(sum(c * c for c in struct.unpack_from(
+                '<hhh', mb, 0x38 + 8*k)) ** 0.5) + 1 for k in range(nv)))
+        meshes += mb
     for name, pos, mb in items:
         if (b'\0' + name.encode() + b'\0') in b'\0' + names:
             raise ValueError(f'node name {name} already exists')
@@ -343,7 +357,8 @@ def add_scene_meshes(d, items, parent='WLD_MAIN'):
         nv = struct.unpack_from('<I', mb, 4)[0]
         rad = max(int((x*x + y*y + z*z) ** 0.5) + 1
                   for x, y, z in (struct.unpack_from('<hhh', mb, 0x38 + 8*k) for k in range(nv)))
-        new_nodes.append(struct.pack('<IIiiiiiiIIII', 7, moff, *pos, 0, 0, 0, 4096, rad, noff, pname))
+        kind = 0x23 if name.startswith('GFX_') else 7
+        new_nodes.append(struct.pack('<IIiiiiiiIIII', kind, moff, *pos, 0, 0, 0, 4096, rad, noff, pname))
     # new nodes go just before the last node (WLD_MAIN closes the world list);
     # chunk 8 refers to nodes by index, but only to nodes before it
     nodes = nodes[:-48] + b''.join(new_nodes) + nodes[-48:]
