@@ -123,7 +123,7 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   and the gates in `gate.dat` do **not** bound the track: moving/narrowing them changed nothing.
   On a new track, shots bounced off invisible walls (also above the low pit fence): most likely
   `GFS_PHYSIC1`, which still had the original track's layout. `trackgen.py` shrinks it 64 times in
-  x/z and moves it into the grass outside the track (not verified in game yet).
+  x/z and moves it into the grass outside the track.
 - A rebuilt search tree with more triangles (1229) / nodes (789) loads fine.
 
 ## Related files
@@ -163,11 +163,14 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   back on the main route (the original branches split right after the branch gate).
 - Back-to-back walls on one line (normals both ways) did **not** stop the catapult. The original
   track separates lanes with islands 500-900 units thick whose walls face into the island;
-  `trackgen.py` builds the pit divider like that (600 units). Its walls end at the visible fence
-  top (y = -450), so shots fired over it are not stopped by an invisible wall above the fence.
-- The computer players found the generated pit lane entry hard to take when the first branch gate
-  stood only at the start of the full-width lane; `trackgen.py` adds a branch gate across the
-  widening part of the entry ramp and of the exit ramp (narrower gates, per-gate width in `gates.py`).
+  `trackgen.py` builds the pit divider like that (600 units).
+- Shots do check the wall height: with the divider walls ending at the visible fence top
+  (y = -450) and `GFS_PHYSIC1` out of the way, shots fly over it (verified in game). All generated
+  walls end there now; the outer ones used to reach y = -1600 and stopped shots above the fence.
+- The computer players drive from gate middle to gate middle. Without a gate on the entry ramp they
+  aimed at the divider's end; with one in the middle of the widening part they swung out and hit
+  the outer wall. `trackgen.py` (`entry_gate`) picks the point with the gentlest turns that keeps
+  ~850 units from the walls; the exit ramp needs no gate.
 - The start/finish arch is the `GFS_START` mesh; `trackgen.py` copies it onto the new start line
   (its scene node position alone cannot rotate it) and hides the original.
 

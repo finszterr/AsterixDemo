@@ -41,19 +41,19 @@ GRASS_TEX = (4, 0, 150, 250, 135, 250)  # plain grass
 FENCE_TEX = (4, 0, 124, 244, 8, 120)    # wooden planks
 ROAD_Y, GRASS_Y = -15, 0                # visible heights (+y is down)
 FENCE_H = 450
-WALL_TOP, WALL_BOTTOM = -1600, 1600     # collision walls reach below the ground
+WALL_TOP, WALL_BOTTOM = -FENCE_H, 1600  # collision walls reach below the ground and end at the
+                                        # fence top, so shots fly over (original tops: -70..-1579)
+ENTRY_CLEAR = 850                       # room the computer players want beside the pit entry walls
 CELL = 8000                             # grass: cells of CELL, split into NEAR_TILE tiles near the
 NEAR_TILE, FAR_TILE = 2000, 4000        # track and FAR_TILE tiles further away (the original ground
 NEAR_DIST = 12000                       # polygons are ~1700 units; big ones flicker)
 GRASS_BORDER = 30000                    # grass field reaches this far beyond the track
 SHADE = (120, 120, 120)
 PIT_ROUTE = 186                         # route id of the branch gates (as the original repair lane)
-RAMP = 3000                             # length of the pit lane entry / exit widening
+RAMP = 4000                             # length of the pit lane entry / exit widening
 DIVIDER = 600                           # thickness of the fence island between road and pit lane
                                         # (the original islands are 500-900; walls back to back let
                                         # the catapult through)
-DIVIDER_TOP = -FENCE_H                  # its walls end at the fence top, so shots fly over it
-                                        # (original wall tops range from -70 to -1579)
 
 
 def sample(path):
@@ -411,6 +411,49 @@ def divider_sides(r):
     return ((a[0] - o[0]/lo*h, a[1] - o[1]/lo*h), (a[0] + o[0]/lo*h, a[1] + o[1]/lo*h))
 
 
+def entry_gate(rows, extra, pit_full, before, start, lane, after):
+    """The first pit gate (x, z, width): the point on the entry ramp that gives the computer
+    players the gentlest way from the main gate `start` to the first gate in the lane that
+    keeps clear of the outer wall and of the divider's end."""
+    n = len(rows)
+    walls = [(rows[i][4], rows[(i + 1) % n][4]) for i in range(n)]
+    for i in range(n):
+        if pit_full[i] and pit_full[(i + 1) % n]:
+            walls += list(zip(divider_sides(rows[i]), divider_sides(rows[(i + 1) % n])))
+    for run in divider_runs(pit_full):
+        walls += [divider_sides(rows[k]) for k in run]
+
+    def gap(p):
+        best = math.inf
+        for a, b in walls:
+            dx, dz = b[0] - a[0], b[1] - a[1]
+            u = max(0, min(1, ((p[0]-a[0])*dx + (p[1]-a[1])*dz) / (dx*dx + dz*dz)))
+            best = min(best, math.dist(p, (a[0] + u*dx, a[1] + u*dz)))
+        return best
+
+    def clearance(p, q):
+        return min(gap((p[0] + (q[0]-p[0])*u/20, p[1] + (q[1]-p[1])*u/20)) for u in range(21))
+
+    def turn(p, q, r):
+        a = math.atan2(r[1]-q[1], r[0]-q[0]) - math.atan2(q[1]-p[1], q[0]-p[0])
+        return abs((math.degrees(a) + 180) % 360 - 180)
+
+    length = math.dist(start, lane)
+    ux, uz = (lane[0] - start[0]) / length, (lane[1] - start[1]) / length
+    best = None
+    for i in range(4, 17):
+        for o in range(-2000, 2001, 100):
+            p = (start[0] + ux*length*i/20 - uz*o, start[1] + uz*length*i/20 + ux*o)
+            c = min(clearance(start, p), clearance(p, lane))
+            t = max(turn(before, start, p), turn(start, p, lane), turn(p, lane, after))
+            score = t + max(0, ENTRY_CLEAR - c) / 10
+            if best is None or score < best[0]:
+                best = (score, p, c, t)
+    _, p, c, t = best
+    print(f'pit entry: sharpest turn {t:.0f} degrees, {c:.0f} units clear of the walls')
+    return (*p, max(800, 2 * gap(p) - 200))
+
+
 def build_physics(d, rows, extra, pit_full):
     _, _, G = sfp.material_table(d)
     _, scene_end = sfp.scene_nodes(d, G)
@@ -453,10 +496,10 @@ def build_physics(d, rows, extra, pit_full):
     def wall(a, b, k, out):
         seg(a[k], b[k], out)
 
-    def seg(p, q, out, top=WALL_TOP):
+    def seg(p, q, out):
         """Vertical wall p-q; out = the side the normal points to (away from the road)."""
         face([(p[0], WALL_BOTTOM, p[1]), (q[0], WALL_BOTTOM, q[1]),
-              (q[0], top, q[1]), (p[0], top, p[1])], 20, out)
+              (q[0], WALL_TOP, q[1]), (p[0], WALL_TOP, p[1])], 20, out)
 
     n = len(rows)
     for i in range(n):
@@ -473,13 +516,13 @@ def build_physics(d, rows, extra, pit_full):
         wall(a, b, 4, out4)
         if pit_full[i] and pit_full[j]:                  # divider island between road and pit lane
             (ra, pa), (rb, pb) = divider_sides(a), divider_sides(b)
-            seg(ra, rb, out4, DIVIDER_TOP)               # normals point into the island
-            seg(pa, pb, (-out4[0], -out4[1]), DIVIDER_TOP)
+            seg(ra, rb, out4)               # normals point into the island
+            seg(pa, pb, (-out4[0], -out4[1]))
     for i0, i1 in divider_runs(pit_full):                # island ends
         for k, sgn in ((i0, 1), (i1, -1)):
             r, c = rows[k], centre_dir(rows, k)
             rs, ps = divider_sides(r)
-            seg(rs, ps, (c[0]*sgn, c[1]*sgn), DIVIDER_TOP)
+            seg(rs, ps, (c[0]*sgn, c[1]*sgn))
     ph['verts'], ph['tris'] = verts, tris
     new_chunk = sfp.write_physics(ph, rebuild_tree=True)
     old_size = struct.unpack_from('<I', d, chunk)[0]
@@ -626,21 +669,15 @@ def main():
         full = [i for i, f in enumerate(pit_full) if f]
         step_n = max(1, round(a.gate_spacing / (total / len(centre))))
         idx = full[step_n // 2::step_n] or full[len(full) // 2:len(full) // 2 + 1]
-        # one more gate on the entry and on the exit ramp, across the widening part only, so the
-        # computer players turn into the narrower lane early instead of aiming at the divider end
-        ramp = [i for i, e in enumerate(extra) if 0 < e < pit['width'] - 1]
-        mid = pit['width'] * 0.6
-        entry = [i for i in ramp if (i + 1) % len(rows) in full or extra[(i + 1) % len(rows)] > extra[i]]
-        leave = [i for i in ramp if i not in entry]
-        near = lambda cand: min(cand, key=lambda i: abs(extra[i] - mid))
-        idx = ([near(entry)] if entry else []) + idx + ([near(leave)] if leave else [])
-
-        def point(i):
-            (x3, z3), (x4, z4) = rows[i][3], rows[i][4]
-            return ((x3 + x4) / 2, (z3 + z4) / 2, min(pit['width'], extra[i]) - 200)
-        pts = [point(i) for i in idx]
+        lane = pit['width'] - DIVIDER / 2                  # free width beside the divider island
+        pts = []
+        for i in idx:
+            q, w = divider_sides(rows[i])[1], rows[i][4]
+            pts.append(((q[0] + w[0]) / 2, (q[1] + w[1]) / 2, lane - 200))
         A = max((k for k, sg in enumerate(g_arc) if sg <= pit['s0']), default=0)
         B = min((k for k, sg in enumerate(g_arc) if sg >= pit['s0'] + pit['length'] + 2 * RAMP), default=0)
+        after = pts[1] if len(pts) > 1 else gcentre[B]
+        pts.insert(0, entry_gate(rows, extra, pit_full, gcentre[A - 1], gcentre[A], pts[0][:2], after[:2]))
         pit_gates = dict(points=pts, width=a.pit_width - 200, after=A, rejoin=B,
                          route=PIT_ROUTE, repair=len(pts) // 2)
         print('pit gate widths:', [round(w) for *_, w in pts])
