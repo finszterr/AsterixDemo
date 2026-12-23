@@ -55,6 +55,9 @@ hills
     Custom tracks only: catapults, shadows, dust and scattered rocks follow the height of the
     collision floor, and catapults tilt with the slope (see _hills_patch below).
 
+track_settings
+    Custom tracks read var.asc (number of rocks, barrels, laps, friction...) from their own folder.
+
 second_keyboard_pad
     The pad reader (0x44e175) skips player 2 when its pad type equals player 1's
     (`cmp ax, [esi-0x4c]; je end`), so only one keyboard pad ever got input. The jump is NOPed,
@@ -171,7 +174,7 @@ def _key_label_patch():
 # line N (1..9) the track in data\catapN. Left/right on CATAPULT CHASE switches tracks; the item
 # reads "CATAPULT CHASE: <NAME>" and the three track paths (bana.sfp, data.cp, gate.dat) are
 # pointed at the chosen folder. Without catap.txt (or with one line) nothing changes.
-TS_NAMES = 0x45fa00      # file contents (511 bytes + 0)
+TS_NAMES = 0x45fa00      # file contents (255 bytes + 0)
 TS_PTRS = 0x45fc00       # 10 name pointers
 TS_COUNT = 0x45fc28
 TS_SEL = 0x45fc2c
@@ -235,7 +238,7 @@ class _Asm:
         return out, {k: self.org + v for k, v in labels.items()}
 
 
-def _track_select_code(guard=True, fixed=True, join=True, once=True):
+def _track_select_code(guard=True, fixed=True, join=True, once=True, short=True):
     a = _Asm(TS_CODE)
     # --- load_names: read data\catap.txt into TS_NAMES, split lines into TS_PTRS / TS_COUNT
     a.label('load')
@@ -245,7 +248,7 @@ def _track_select_code(guard=True, fixed=True, join=True, once=True):
     a('ff15', 0x4600bc)                                 # call CreateFileA
     a('83f8ff'); a.j(0x74, 'load_ret')                  # cmp eax,-1; je
     a('89c6')                                           # mov esi, eax
-    a('6a00'); a('68', TS_READ); a('68ff010000'); a('68', TS_NAMES); a('56')
+    a('6a00'); a('68', TS_READ); a('68ff000000' if short else '68ff010000'); a('68', TS_NAMES); a('56')
     a('ff15', 0x460070)                                 # call ReadFile
     a('56'); a('ff15', 0x46006c)                        # push esi; call CloseHandle
     a('a1', TS_READ)                                    # mov eax, [read]
@@ -343,9 +346,10 @@ def _track_select_patch():
     # earlier releases: crashed with catap.txt (load clobbered eax), then hooked 0x4398c7, which
     # only runs while up is held, then stepped twice per press in 2-player mode; apply upgrades
     # them (RETIRED puts 0x4398c7 back)
-    olds = [_track_select_code(guard=g, fixed=f, join=False)
+    olds = [_track_select_code(guard=g, fixed=f, join=False, short=False)
             for g, f in ((False, False), (True, False), (True, True))]
-    olds.append(_track_select_code(once=False))
+    olds.append(_track_select_code(once=False, short=False))
+    olds.append(_track_select_code(short=False))          # name buffer of 511 bytes
     assert olds[-1][1]['input'] == labels['input']
     return [
         (0x43e31b, h('e8800cfeff'), b'\xe8' + struct.pack('<i', labels['text'] - (0x43e31b + 5)),
@@ -448,7 +452,7 @@ HF_CARS = (0x4127c4, 0x4128f1, 0x412bb3)
 HF_SET = (0x414ad6, 0x414b5a,                               # catapult shadows
           0x41863a, 0x418b64, 0x418dfb, 0x419098, 0x41b75b, # shadows of projectiles / loose objects
           0x4199a5)                                         # oil on the ground
-HF_EFFECT = (0x413080, 0x4131a1)                            # wheel dust and splashes
+HF_EFFECT = (0x413080, 0x4131a1, 0x418d17)                  # wheel dust, splashes, oil of a barrel
 
 
 def _hills_patch():
@@ -538,6 +542,33 @@ def _hills_patch():
              (GH_CODE, bytes(len(height)), height), (HF_CODE, bytes(len(code)), code)])
 
 
+# Settings per track: the race reads data\\%s\\var.asc (0x4216b0, called at 0x414426). On a custom
+# track that call gets the var.asc of its own folder; track_selector.pyw puts one into each.
+VA_CODE = 0x45fb00
+VA_PATH = 0x45fb40
+VA_PATH_BYTES = b'data\\catap1\\var.asc\0'
+VA_FORMAT = 0x4216d4        # operand of push "data\\%s\\var.asc"
+
+
+def _track_settings_patch():
+    a = _Asm(VA_CODE)
+    a('a1', TS_SEL); a('85c0'); a.j(0x74, 'plain')    # the original track
+    a('0430'); a('a2', VA_PATH + 10)                  # digit of the folder
+    a('c705', VA_FORMAT, VA_PATH)
+    a.jabs(0xe8, 0x4216b0)
+    a('c705', VA_FORMAT, 0x4621a0)
+    a('c3')
+    a.label('plain')
+    a.jabs(0xe9, 0x4216b0)
+    code, _ = a.assemble()
+    assert len(code) <= VA_PATH - VA_CODE
+
+    def call(target):
+        return b'\xe8' + struct.pack('<i', target - (0x414426 + 5))
+    return [(0x414426, call(0x4216b0), call(VA_CODE)), (VA_CODE, bytes(len(code)), code),
+            (VA_PATH, bytes(len(VA_PATH_BYTES)), VA_PATH_BYTES)]
+
+
 PATCHES = {
     'two_player_without_joystick': [
         # va,       original bytes (call 0x44db70),  patched bytes (mov eax, 1)
@@ -554,6 +585,7 @@ PATCHES = {
     'dual_screen': _dual_screen_patch(),
     'shots_through_walls': _shots_through_walls_patch(),
     'hills': _hills_patch(),
+    'track_settings': _track_settings_patch(),
     'distinct_keyboard_schemes': [
         # .text VirtualSize 0x5e718 -> 0x5f000 (the routine lives in the section's zero tail)
         (0x400210, bytes.fromhex('18e70500'), bytes.fromhex('00f00500')),

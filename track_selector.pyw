@@ -1,7 +1,7 @@
 """Track installer for the catapult race.
 
 Every subfolder of the tracks folder is a track (bana.sfp, gate.dat, data.cp and, if present,
-a map.png preview). Install copies them where the patched game finds them:
+a map.png preview and var.asc race settings). Install copies them where the patched game finds them:
 
     tracks/Original   -> data/Catapu       (track 0)
     other tracks      -> data/Catap1 .. data/Catap9, names in data/catap.txt
@@ -20,6 +20,7 @@ GAME = os.path.dirname(os.path.abspath(__file__))
 TRACKS = os.path.join(GAME, 'tracks')
 DATA = os.path.join(GAME, 'data')
 FILES = ('bana.sfp', 'gate.dat', 'data.cp')
+SETTINGS = 'var.asc'       # optional in a track folder: number of rocks and barrels, laps...
 ORIGINAL = 'Original'
 MAX_TRACKS = 10            # data/Catapu + Catap1..Catap9
 
@@ -52,6 +53,10 @@ def install_all():
         os.makedirs(target, exist_ok=True)
         for f in FILES:
             shutil.copyfile(os.path.join(TRACKS, name, f), os.path.join(target, f))
+        if i:      # race settings: the track's own var.asc or the original one
+            own = os.path.join(TRACKS, name, SETTINGS)
+            shutil.copyfile(own if os.path.isfile(own) else os.path.join(DATA, 'Catapu', SETTINGS),
+                            os.path.join(target, SETTINGS))
     with open(os.path.join(DATA, 'catap.txt'), 'w', encoding='ascii', newline='\r\n') as fh:
         fh.write('\n'.join(menu_name(n) for n in names) + '\n')
     return names

@@ -206,6 +206,10 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   - `map <bana.sfp> <gate.dat> <data.cp> <out.png>`: top-down map with walls, gates and start grid
 - `trackgen.py` – a complete new track from a centre line, with pit lane (see the top of the file):
   `sample <out.obj>`, `build <centerline.obj> <folder>`.
+- `tracks/<name>/var.asc` (optional) – race settings of one track: number of rocks, barrels and hay
+  bales (at most 40 together), laps, friction... Copy `data/Catapu/var.asc` and change the numbers.
+  Oil barrels leave an oil slick, jewel barrels release money bags and speed potions. Needs the exe
+  patch `track_settings`; `track_selector.pyw --install` copies the file.
 - `designs/<track>/` – sources of a track (centre line, terrain). Brook Hollow is built with
   `py trackgen.py build "designs/Brook Hollow/centerline.obj" "../tracks/Brook Hollow" --terrain
   "designs/Brook Hollow/terrain.json" --pit-length 5500 --pit-at 0.6 --pit-exit 8000 --exit-line 500`
