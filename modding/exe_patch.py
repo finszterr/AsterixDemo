@@ -58,6 +58,9 @@ hills
 track_settings
     Custom tracks read var.asc (number of rocks, barrels, laps, friction...) from their own folder.
 
+more_objects
+    Room for 100 rocks, barrels, hay bales and thrown shots on a track instead of 50.
+
 second_keyboard_pad
     The pad reader (0x44e175) skips player 2 when its pad type equals player 1's
     (`cmp ax, [esi-0x4c]; je end`), so only one keyboard pad ever got input. The jump is NOPed,
@@ -414,25 +417,30 @@ def _dual_screen_patch():
 # they stop. All wall tests of projectiles go through two calls of 0x420fe0(body, wanted position)
 # (0x421584 is shared with other loose objects, 0x4186c4 is for wheels only); with "no wall hit"
 # returned right away, the caller uses the wanted position as it is. A projectile is an entry of
-# the 50 x 0x80 byte array at [0x46f7f8], its body is at +8, its thrower at +0x7c (0 again once it
+# the OBJECTS x 0x80 byte array at [0x46f7f8], its body is at +8, its thrower at +0x7c (0 again once it
 # has stopped), so rocks that are only pushed by a car still bounce off the walls.
 SW_CODE = 0x45ff00
+OBJECTS = 100              # places in the array; 50 in the original game, see _more_objects_patch
 
 
-def _shots_through_walls_patch():
+def _shots_through_walls_code(objects=OBJECTS):
     a = _Asm(SW_CODE)
     a('833d', TS_SEL); a('00'); a.j(0x74, 'wall')     # cmp dword [sel], 0: the original track
     a('8b442404')                                     # mov eax, [esp+4]   (body)
     a('89c1'); a('2b0d', 0x46f7f8)                    # ecx = body - projectiles
-    a('81f9', 50 * 0x80); a.j(0x73, 'wall')           # not a projectile (unsigned)
+    a('81f9', objects * 0x80); a.j(0x73, 'wall')           # not a projectile (unsigned)
     a('83787400'); a.j(0x74, 'wall')                  # cmp dword [body+0x74], 0: not thrown
     a('31c0c3')                                       # return 0: no wall hit
     a.label('wall')
     a.jabs(0xe9, 0x420fe0)
-    code, _ = a.assemble()
+    return a.assemble()[0]
+
+
+def _shots_through_walls_patch():
+    code = _shots_through_walls_code()
     call = lambda va, target: b'\xe8' + struct.pack('<i', target - (va + 5))
     return [(va, call(va, 0x420fe0), call(va, SW_CODE)) for va in (0x421584, 0x4186c4)] + [
-        (SW_CODE, bytes(len(code)), code)]
+        (SW_CODE, bytes(len(code)), code, [_shots_through_walls_code(50)])]
 
 
 # Hills. The game keeps the catapults, shadows, wheel dust and the scattered rocks at y = 0. On the
@@ -542,6 +550,26 @@ def _hills_patch():
              (GH_CODE, bytes(len(height)), height), (HF_CODE, bytes(len(code)), code)])
 
 
+# Rocks, barrels, hay bales and thrown shots share one array of 50 places; when it is full, a new
+# shot takes the place of an object that lies still. The array gets OBJECTS places, and the lists
+# and the memory pool of the renderer (0x426ab0) twice their size, because they are not checked.
+def _more_objects_patch():
+    n = OBJECTS
+    assert n < 0x7f        # the comparisons have signed 8 bit operands
+    byte = lambda va, old, new: (va, bytes([old]), bytes([new]))
+    dword = lambda va, old, new: (va, struct.pack('<I', old), struct.pack('<I', new))
+    return [
+        dword(0x417691, 50 * 0x80, n * 0x80),         # allocate the array
+        dword(0x4177ba, 50 * 0x80, n * 0x80),         # clear it
+        byte(0x417be8, 50, n), byte(0x417bf7, 50, n), # full: look for a place to reuse...
+        byte(0x417c1c, 50, n), byte(0x417c24, 51, n + 1),
+        byte(0x418044, 50, n),                        # one more object, unless it is full
+        dword(0x413903, 200, 400),                    # KB for the nodes of the scene
+        dword(0x426bed, 400 * 0x20, 800 * 0x20),      # visible models
+        dword(0x426c2d, 400 * 4, 800 * 4), dword(0x426c43, 400 * 4, 800 * 4),
+    ]
+
+
 # Settings per track: the race reads data\\%s\\var.asc (0x4216b0, called at 0x414426). On a custom
 # track that call gets the var.asc of its own folder; track_selector.pyw puts one into each.
 VA_CODE = 0x45fb00
@@ -586,6 +614,7 @@ PATCHES = {
     'shots_through_walls': _shots_through_walls_patch(),
     'hills': _hills_patch(),
     'track_settings': _track_settings_patch(),
+    'more_objects': _more_objects_patch(),
     'distinct_keyboard_schemes': [
         # .text VirtualSize 0x5e718 -> 0x5f000 (the routine lives in the section's zero tail)
         (0x400210, bytes.fromhex('18e70500'), bytes.fromhex('00f00500')),
