@@ -585,7 +585,7 @@ def _more_objects_patch():
 # Settings per track: the race reads data\\%s\\var.asc (0x4216b0, called at 0x414426). On a custom
 # track that call gets the var.asc of its own folder; track_selector.pyw puts one into each.
 VA_CODE = 0x45fb00
-VA_PATH = 0x45fb40
+VA_PATH = 0x45fb30
 VA_PATH_BYTES = b'data\\catap1\\var.asc\0'
 VA_FORMAT = 0x4216d4        # operand of push "data\\%s\\var.asc"
 
@@ -618,7 +618,7 @@ def _track_settings_patch():
 #   jump:  upward speed (+0xf6) and height (+0xd8, negative = up), as when a car is hit; `air` then
 #          moves the car, whose wheels neither touch the ground nor hit objects (`hit`)
 # Oil slicks are flat 1200 x 1200 plates: `oil` tilts them with the slope and lifts them a little.
-SURF_CODE = 0x45fb54        # up to TS_PTRS; TS_NAMES once reached this far
+SURF_CODE = 0x45fb44        # up to TS_PTRS; TS_NAMES once reached this far
 SURF_OIL = 0x45fab8         # behind TS_NAMES
 SURF_HIT = 0x45faea
 BOOST_TIME = 256000         # 1/102400 s
@@ -633,7 +633,8 @@ def _track_surfaces_patch():
     a('83bad800000000'); a.j(0x7c, 'off')             # cmp [edx+0xd8], 0; jl: in the air
     a('ff742408'); a('ff742408')
     a.jabs(0xe8, 0x412bc0)
-    a('59'); a('5a')                                  # ecx = wheel, edx = car
+    a('83c408')                                       # (it reuses its arguments as variables, so
+    a('8b4c2404'); a('8b542408')                      # take them again) ecx = wheel, edx = car
     a('8a4144'); a('2c0a'); a('3c02'); a.j(0x77, 'end')
     a('ff7204'); a('8b12')                            # push second block; edx = car data
     a('83ea80')                                       # edx += 0x80 (short offsets)
