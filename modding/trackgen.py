@@ -8,6 +8,9 @@ usage:
         Writes the centre line of a compact track: a double lane bent into a C, so the oncoming
         lane always runs next to yours (used for Brook Hollow).
 
+  py trackgen.py serpentine <out.obj>
+        Writes the centre line of four parallel lanes joined by hairpins (used for Timber Twist).
+
   py trackgen.py build <centerline.obj> <out_dir> [--road 3000] [--margin 700]
                        [--step 1500] [--gate-spacing 2500] [--reverse] [--keep-scenery]
                        [--pit-length 9000] [--pit-width 4200] [--pit-at 0.55] [--no-pit]
@@ -27,14 +30,17 @@ What gets built (the original scenery is hidden under the ground unless --keep-s
     with its own branch of gates like the original repair lanes, and the repair sign
   - visible road, wooden fences along the walls and a large grass field
   - gates every --gate-spacing units and the start grid at the first vertex
-  - with --terrain: hills, water and standing stones (see class Terrain)
-Hills need the `hills` patch of exe_patch.py: the unpatched game keeps the cars at y = 0.
+  - with --terrain: hills, water, standing stones, ice, speed strips, mud, jump ramps, logs instead
+    of fences between lanes, more pit lanes (see class Terrain)
+Hills need the `hills` patch of exe_patch.py: the unpatched game keeps the cars at y = 0. Ice, speed
+strips and jumps need `track_surfaces`.
 """
 import argparse
 import collections
 import json
 import math
 import os
+import random
 import struct
 import sys
 
@@ -50,7 +56,13 @@ FENCE_TEX = (8, 0, 2, 188, 130, 190)    # PALISADE2: palisade
 WATER_TEX = (5, 0, 196, 253, 130, 187)  # WATER: river (half of the region, it repeats)
 STONE_TEX = (3, 0, 6, 120, 14, 112)     # BERG1: rock
 FOREST_TEX = (8, 0, 2, 253, 2, 125)     # KULISS1: forest backdrop
-ROAD_Y, GRASS_Y = -15, 0                # visible heights (+y is down)
+BARK_TEX = (5, 0, 2, 62, 2, 250)        # TROUBADIX: the bark of the original's logs
+PLANK_TEX = (4, 0, 106, 214, 2, 125)    # BRO2: bridge planks
+MUD_TEX = (6, 0, 131, 252, 131, 252)    # GEGGAPUSSAR1: grey mud
+ICE_TEX = (9, 0, 2, 47, 198, 253)       # drawn by paint_textures into an empty part of the page
+STRIP_TEX = (9, 0, 52, 97, 198, 253)
+ROAD_Y, GRASS_Y = 0, 0                  # visible heights (+y is down); at the floor, like the
+                                        # original: the oil and the shadows lie at that height
 FENCE_H = 450
 WALL_TOP, WALL_BOTTOM = -100, 1600      # collision walls reach below the ground; cars are tested at
                                         # y = 0, shots at their own height, so a low top lets shots
@@ -58,12 +70,16 @@ WALL_TOP, WALL_BOTTOM = -100, 1600      # collision walls reach below the ground
 ENTRY_CLEAR = 1200                      # room kept beside the pit entry walls (a car's radius is 800)
 FORD = 14                               # shallow water: slows the wheels like grass, splashes;
                                         # 16 (deep water) swallows shots but does not slow cars
+MUD, ICE, STRIP, JUMP = 15, 17, 18, 19  # 15: original mud; the others need the patch track_surfaces
+PATCHES = {'mud': (MUD, MUD_TEX), 'ice': (ICE, ICE_TEX), 'boost': (STRIP, STRIP_TEX),
+           'ramp': (11, PLANK_TEX), 'jump': (JUMP, PLANK_TEX)}
+LOG_R = 220                             # radius of the logs (original: 160)
 CELL = 8000                             # grass: cells of CELL, split into NEAR_TILE tiles near the
 NEAR_TILE, FAR_TILE = 2000, 4000        # track and FAR_TILE tiles further away (the original ground
 NEAR_DIST = 12000                       # polygons are ~1700 units; big ones flicker)
 GRASS_BORDER = 30000                    # grass field reaches this far beyond the track
 SHADE = (120, 120, 120)
-PIT_ROUTE = 186                         # route id of the branch gates (as the original repair lane)
+PIT_ROUTES = (186, 121)                 # route ids of the branch gates (as the original repair lanes)
 RAMP = 5500                             # length of the pit lane entry / exit widening
 LANE_LINE = 650                         # the computer players aim this far from the lane's middle,
                                         # towards the divider, at the first gate in the lane
@@ -144,6 +160,43 @@ def folded(path):
     print(f'{len(pts)} points -> {path}')
 
 
+def serpentine(path):
+    """Four parallel lanes joined by hairpins; a wide bend leads from the last one to the first."""
+    gap, end, bend = 5600, 3100, 5000                     # lane distance, hairpin radius, its run-in
+    x0, x1, bow = -11000, 8000, 900
+
+    def lane(k, x):
+        z = (k - 1.5) * gap + bow * (1 - math.cos(2 * math.pi * (x - x0) / (x1 - x0))) / 2
+        for near, pairs in ((x - x0, ((0, 1), (2, 3))), (x1 - x, ((1, 2),))):
+            for a, b in pairs:                            # the lanes of a hairpin open up towards it
+                if k in (a, b):
+                    t = max(0.0, 1 - near / bend)
+                    z += (-1 if k == a else 1) * (end - gap / 2) * t * t * (3 - 2 * t)
+        return z
+
+    def arc(cx, cz, r, a0, a1):
+        return [(cx + r * math.cos(a0 + (a1 - a0) * k / 40), cz + r * math.sin(a0 + (a1 - a0) * k / 40))
+                for k in range(1, 40)]
+    east, west = range(x0, x1 + 1, 250), range(x1, x0 - 1, -250)
+    q = math.pi / 2
+    loop = ([(x, lane(1, x)) for x in east] + arc(x1, 0, end, -q, q) +
+            [(x, lane(2, x)) for x in west] + arc(x0, gap, end, 3 * q, q)[::1] +
+            [(x, lane(3, x)) for x in east] + arc(x1, 0, 1.5 * gap, q, -q) +
+            [(x, lane(0, x)) for x in west] + arc(x0, -gap, end, 3 * q, q))
+    pts = gates.resample(loop, 500)
+    for _ in range(12):
+        n = len(pts)
+        pts = [tuple((pts[i-1][k] + 2 * pts[i][k] + pts[(i+1) % n][k]) / 4 for k in (0, 1)) for i in range(n)]
+    i0 = min(range(len(pts)), key=lambda i: math.dist(pts[i], (0, lane(1, 0))))
+    pts = pts[i0:] + pts[:i0]
+    with open(path, 'w') as f:
+        f.write('o CENTERLINE\n')
+        for x, z in pts:
+            f.write(f'v {x/100:.2f} 0 {z/100:.2f}\n')
+        f.write('l ' + ' '.join(str(i + 1) for i in range(len(pts))) + ' 1\n')
+    print(f'{len(pts)} points -> {path}')
+
+
 class Terrain:
     """Ground height and water from a JSON file (game units, +y is down, all parts optional):
 
@@ -152,13 +205,24 @@ class Terrain:
                                                   crosses the track the road becomes a ford
      "water_level": 250, "shore": 4000            depth below y = 0, width of the slope around it
      "stones": [[x, z, height], ...],             standing stones (menhirs), only for looks
-     "forest": 9000}                              trees all around, this far from the track"""
+     "forest": 9000                               trees all around, this far from the track
+     "logs": true                                 low logs instead of fences between lanes
+     "patches": [[type, x, z, rows, s0, s1], ...] mud, ice or boost on the road from the point nearest
+                                                  to x, z: `rows` road segments long, strips s0..s1-1
+                                                  of 4 across (0 = side away from the pit lanes)
+     "ramps": [[x, z, height], ...]               plank ramp across the road with a jump at its top
+     "pits": [{"at": [x, z], "length": 5000, "exit": 5500, "exit_line": 0}, ...]
+                                                  pit lanes by the start of their entry ramp (one or
+                                                  two, instead of the --pit options)}"""
 
     def __init__(self, path=None):
         t = json.load(open(path)) if path else {}
         self.hills = t.get('hills', [])
         self.level, self.shore = t.get('water_level', 250), t.get('shore', 4000)
         self.stones, self.forest = t.get('stones', []), t.get('forest')
+        self.logs, self.pits = t.get('logs', False), t.get('pits', [])
+        self.patches, self.ramps = t.get('patches', []), t.get('ramps', [])
+        self.surfaces, self.crests = {}, []               # filled by place()
         self.water = []
         for w in t.get('water', []):
             w = [tuple(p) for p in w]
@@ -169,10 +233,36 @@ class Terrain:
             self.water.append(w)
 
     def __bool__(self):
-        return bool(self.hills or self.water)
+        return bool(self.hills or self.water or self.patches or self.ramps)
+
+    def place(self, rows, half):
+        """Fit the patches and ramps to the road's segments."""
+        n = len(rows)
+
+        def row(x, z):
+            return min(range(n), key=lambda i: math.dist(mid(rows[i]), (x, z)))
+        for kind, x, z, count, s0, s1 in self.patches:
+            i = row(x, z)
+            for r in range(count):
+                for s in range(s0, s1):
+                    self.surfaces[(i + r) % n, s] = (kind, (s - s0) / (s1 - s0), (s - s0 + 1) / (s1 - s0))
+        for x, z, height in self.ramps:
+            i = row(x, z)
+            for r, kind in ((i - 1, 'ramp'), (i, 'jump')):
+                for s in range(4):
+                    self.surfaces[r % n, s] = (kind, s / 4, (s + 1) / 4)
+            p, (dx, dz) = mid(rows[i]), centre_dir(rows, i)
+            L = math.hypot(dx, dz)
+            self.crests.append((p, (dx / L, dz / L), math.dist(p, mid(rows[i - 1])),
+                                math.dist(p, mid(rows[(i + 1) % n])), half, height))
 
     def y(self, x, z):
         h = 0.0
+        for (cx, cz), (fx, fz), back, ahead, half, height in self.crests:
+            u, v = (x - cx) * fx + (z - cz) * fz, abs((x - cx) * fz - (z - cz) * fx)
+            k = 1 - (-u / back if u < 0 else u / ahead)
+            if k > 0 and v < half + 500:
+                h -= height * k * min(1.0, (half + 500 - v) / 500)
         for hx, hz, r, up in self.hills:
             d = math.hypot(x - hx, z - hz)
             if d < r:
@@ -244,7 +334,8 @@ def sections(centre, half_road, half_all, pit=None):
     n = len(centre)
     s, total = arc_lengths(centre)
     rows, extra, folds = [], [], 0
-    side = pit['side'] if pit else 1
+    pits = pit or []
+    side = pits[0]['side'] if pits else 1
     for i in range(n):
         p, a, b = centre[i], centre[i - 1], centre[(i + 1) % n]
         d1 = (p[0] - a[0], p[1] - a[1])
@@ -256,11 +347,11 @@ def sections(centre, half_road, half_all, pit=None):
         nrm = (-t[1] * side, t[0] * side)                 # towards the pit side
         miter = 1 / max(0.5, abs(nrm[0]*-d2[1] + nrm[1]*d2[0]) / l2)
         e = 0.0
-        if pit:
+        for pit in pits:
             u = (s[i] - pit['s0']) % total
             L = RAMP + pit['length'] + pit['exit']
             if u < L:
-                e = pit['width'] * min(1.0, u / RAMP, (L - u) / pit['exit'])
+                e = max(e, pit['width'] * min(1.0, u / RAMP, (L - u) / pit['exit']))
         extra.append(e)
         rows.append([(p[0] + nrm[0]*o*miter, p[1] + nrm[1]*o*miter)
                      for o in (-half_all, -half_road, half_road, half_all, half_all + e)])
@@ -463,6 +554,7 @@ def build_visual(rows, extra, pit_full, terrain):
                 [(fu0, fv1), (fu1, fv1), (fu1, fv0), (fu0, fv0)], FENCE_TEX, cull=False)
 
     ends = {k for run in divider_runs(pit_full) for k in run}
+    logs, unfenced = log_places(rows, extra) if terrain.logs else ([], set())
 
     for c0 in range(0, n, chunk):
         mb = MeshBuilder()
@@ -475,6 +567,13 @@ def build_visual(rows, extra, pit_full, terrain):
             pa, pb = across(a[1], a[2], m), across(b[1], b[2], m)
             us = [round(u0 + (u1 - u0) * k / m) if m > 2 else (u0, um, u1)[k] for k in range(m + 1)]
             for k in range(m):
+                if (i, k) in terrain.surfaces and not ford[i]:
+                    kind, w0, w1 = terrain.surfaces[i, k]
+                    tex = PATCHES[kind][1]
+                    _, _, a0, a1, b0, b1 = tex
+                    w0, w1 = round(a0 + (a1 - a0) * w0), round(a0 + (a1 - a0) * w1)
+                    ground(mb, [pa[k], pa[k+1], pb[k+1], pb[k]], [(w0, b0), (w1, b0), (w1, b1), (w0, b1)], tex, False)
+                    continue
                 road(mb, pa, pb, k, k + 1, va, vb, us[k], us[k + 1], ford[i])
             # grass strips between the road and the walls (the grass field leaves the corridor out)
             for k in (0, 2):
@@ -486,8 +585,9 @@ def build_visual(rows, extra, pit_full, terrain):
                 for k in range(m):
                     road(mb, pa, pb, k, k + 1, va, vb, round(u0 + (u1 - u0) * k / m),
                          round(u0 + (u1 - u0) * (k + 1) / m), ford[i])
-            fence(mb, a, b, 0)
-            fence(mb, a, b, 4)
+            for k in (0, 4):
+                if (i, k) not in unfenced:
+                    fence(mb, a, b, k)
             if pit_full[i] and pit_full[j]:              # the divider island: a fence on each face
                 (ra, pa), (rb, pb) = divider_sides(a), divider_sides(b)
                 fence_pts(mb, ra, rb)
@@ -548,6 +648,11 @@ def build_visual(rows, extra, pit_full, terrain):
                                       for px, pz in pc]
                                 mb.poly([(px, GRASS_Y + H(px, pz), pz) for px, pz in pc], uv, tex)
             meshes.append(mb)
+    for c0 in range(0, len(logs), 30):
+        mb = MeshBuilder()
+        for p, q in logs[c0:c0 + 30]:
+            log(mb, p, q, H)
+        meshes.append(mb)
     if terrain.stones:
         mb = MeshBuilder()
         for k, (x, z, h) in enumerate(terrain.stones):
@@ -556,6 +661,99 @@ def build_visual(rows, extra, pit_full, terrain):
     if terrain.forest:
         meshes += forest(rows, terrain)
     return meshes, field
+
+
+def log_places(rows, extra):
+    """Where another lane runs close behind a wall, logs separate the two instead of fences:
+    ([(end, end) of each log], {(row, column) of the wall segments without a fence})."""
+    n = len(rows)
+    pts = [(i, k, rows[i][k]) for i in range(n) for k in (0, 4)]
+    near = {}
+    for i, k, p in pts:
+        d, q, j = min((math.dist(p, q), q, j) for j, _, q in pts if min((i - j) % n, (j - i) % n) > 5)
+        if d < 3000:
+            near[i, k] = (d, q, j)
+    unfenced = {(i, k) for i, k in near if ((i + 1) % n, k) in near and
+                extra[i] == 0 == extra[(i + 1) % n]} | {
+               (i, 0) for i, k in near if k == 0 and ((i + 1) % n, 0) in near}
+    spots = []
+    for i, k in sorted(unfenced, key=lambda t: (t[1], t[0])):
+        line = []
+        for j in (i, (i + 1) % n):
+            p, (d, q, _) = rows[j][k], near[j, k]
+            if d < 1500:                                  # a narrow island: one log for both sides
+                line.append(((p[0] + q[0]) / 2, (p[1] + q[1]) / 2))
+            else:                                         # behind the wall
+                c = rows[j][1 if k == 0 else 2]
+                L = math.dist(p, c)
+                line.append(tuple(p[m] + (p[m] - c[m]) / L * (LOG_R + 30) for m in (0, 1)))
+        a, b = line
+        c = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+        if any(math.dist(c, ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)) < 700 for p, q in spots):
+            continue
+        cut = min(0.3, 110 / math.dist(a, b))
+        spots.append(tuple((p[0] + (q[0] - p[0]) * cut, p[1] + (q[1] - p[1]) * cut) for p, q in ((a, b), (b, a))))
+    return spots, unfenced
+
+
+def log(mb, p, q, H):
+    """A log lying on the ground from p to q, half an octagon like the original ones."""
+    L = math.dist(p, q)
+    nx, nz = -(q[1] - p[1]) / L * LOG_R, (q[0] - p[0]) / L * LOG_R
+    prof = [(1, -0.2), (1, 0.15), (0.7, 0.72), (0, 1), (-0.7, 0.72), (-1, 0.15), (-1, -0.2)]
+    ring = [[(e[0] + nx * a, H(*e) - LOG_R * h, e[1] + nz * a) for a, h in prof] for e in (p, q)]
+    _, _, u0, u1, v0, v1 = BARK_TEX
+    for k, shade in enumerate(((60, 52, 44), (84, 76, 58), (118, 108, 80), (118, 108, 80), (84, 76, 58), (60, 52, 44))):
+        ua, ub = u0 + (u1 - u0) * k // 6, u0 + (u1 - u0) * (k + 1) // 6
+        mb.quad([ring[0][k], ring[1][k], ring[1][k + 1], ring[0][k + 1]],
+                [(ua, v0), (ua, v1), (ub, v1), (ub, v0)], BARK_TEX, cull=False, shade=shade)
+    for r in ring:                                        # sawn ends
+        for a, b, c, d in ((0, 1, 5, 6), (1, 2, 4, 5)):
+            mb.quad([r[a], r[b], r[c], r[d]], [(u0, v0), (u0, v0 + 12), (u1, v0 + 12), (u1, v0)],
+                    BARK_TEX, cull=False, shade=(150, 135, 100))
+        mb.quad([r[2], r[3], r[3], r[4]], [(u0, v0), (u0, v0 + 12), (u1, v0 + 12), (u1, v0)],
+                BARK_TEX, cull=False, shade=(150, 135, 100))
+
+
+def paint_textures(d):
+    """Draw the ice and the speed strip (arrows) into an empty part of texture page 9."""
+    d = bytearray(d)
+    rnd = random.Random(5)
+
+    def put(tex, colour):
+        page, _, u0, u1, v0, v1 = tex
+        base = sfp.PIXEL_OFFSET + page * (sfp.PAGE_SIZE + 12)
+        for y in range(v0 - 2, v1 + 3):
+            for x in range(u0 - 2, u1 + 3):
+                o = base + 512 * y + 2 * x
+                if struct.unpack_from('<H', d, o)[0]:
+                    raise ValueError('this part of the texture page is in use')
+                fx, fy = min(1, max(0, (x - u0) / (u1 - u0))), min(1, max(0, (y - v0) / (v1 - v0)))
+                r, g, b = (max(1, min(31, round(c / 8))) for c in colour(fx, fy))
+                struct.pack_into('<H', d, o, 0x8000 | r | g << 5 | b << 10)
+
+    cracks = []
+    for _ in range(9):
+        x, y, a = rnd.random(), rnd.random(), rnd.uniform(0, math.pi)
+        for _ in range(12):
+            cracks.append((x, y))
+            a += rnd.uniform(-0.5, 0.5)
+            x, y = x + 0.03 * math.cos(a), y + 0.03 * math.sin(a)
+
+    def ice(x, y):
+        k = 14 * math.sin(9 * x + 5 * math.sin(6 * y)) + rnd.uniform(-7, 7)
+        if min(math.hypot(x - a, y - b) for a, b in cracks) < 0.018:
+            k += 45
+        return 165 + k, 205 + k, 232 + k / 2
+
+    def strip(x, y):
+        k = rnd.uniform(-10, 10)
+        if ((y - 0.45 * (1 - abs(2 * x - 1))) * 3) % 1 < 0.5:
+            return 235 + k, 120 + k, 25 + k               # arrow, its tip points to larger v = forward
+        return 245 + k, 215 + k, 90 + k
+    put(ICE_TEX, ice)
+    put(STRIP_TEX, strip)
+    return bytes(d)
 
 
 def forest(rows, terrain, n=40, height=3000):
@@ -609,6 +807,11 @@ def divider_runs(pit_full):
                 j += 1
             runs.append((i, j % n))
     return runs
+
+
+def mid(r):
+    """The middle of the road in a cross section row."""
+    return ((r[1][0] + r[2][0]) / 2, (r[1][1] + r[2][1]) / 2)
 
 
 def centre_dir(rows, i):
@@ -731,7 +934,8 @@ def build_physics(d, rows, extra, pit_full, terrain, field):
             m = strips(terrain) if terrain and surf == 11 else 1
             pa, pb = across(a[k], a[k+1], m), across(b[k], b[k+1], m)
             for c in range(m):
-                face([(x, H(x, z), z) for x, z in (pa[c], pa[c+1], pb[c+1], pb[c])], FORD if ford[i] else surf, 'up')
+                own = PATCHES[terrain.surfaces[i, c][0]][0] if k == 1 and (i, c) in terrain.surfaces else surf
+                face([(x, H(x, z), z) for x, z in (pa[c], pa[c+1], pb[c+1], pb[c])], FORD if ford[i] else own, 'up')
         out0 = (a[0][0] - a[1][0], a[0][1] - a[1][1])
         out4 = (a[3][0] - a[2][0], a[3][1] - a[2][1])
         wall(a, b, 0, out0)
@@ -791,8 +995,9 @@ def start_gate_mesh(d, frame, half_all):
     return mb.encode()
 
 
-def place_nodes(d, hide=True, sign=None, sign_y=0):
-    """Hide the original scenery under the ground; put the repair sign at `sign` (x, z)."""
+def place_nodes(d, hide=True, signs=(), H=None):
+    """Hide the original scenery under the ground; put the repair signs at `signs` [(x, z)] (up to 2)."""
+    signs = dict(zip(('GFX_SKYLT1', 'GFX_SKYLT2'), signs))
     d = bytearray(d)
     _, _, G = sfp.material_table(bytes(d))
     nodes, _ = sfp.scene_nodes(bytes(d), G)
@@ -802,8 +1007,9 @@ def place_nodes(d, hide=True, sign=None, sign_y=0):
         if hide and n['kind'] == 7 and n['name'].startswith('GFS_') and n['name'] != 'GFS_PHYSIC1':
             struct.pack_into('<iii', d, n['offset'] + 8, x, y + 100000, z)
             hidden += 1
-        elif n['name'] == 'GFX_SKYLT1' and sign:
-            struct.pack_into('<iii', d, n['offset'] + 8, round(sign[0]), y + round(sign_y), round(sign[1]))
+        elif n['name'] in signs:
+            sx, sz = signs[n['name']]
+            struct.pack_into('<iii', d, n['offset'] + 8, round(sx), y + round(H(sx, sz)), round(sz))
         elif n['name'] in ('GFX_SKYLT1', 'GFX_SKYLT2') and hide:
             struct.pack_into('<iii', d, n['offset'] + 8, x, y + 100000, z)
     if hidden:
@@ -839,6 +1045,7 @@ def main():
     s = sub.add_parser('sample')
     s.add_argument('out_obj')
     sub.add_parser('folded').add_argument('out_obj')
+    sub.add_parser('serpentine').add_argument('out_obj')
     b = sub.add_parser('build')
     b.add_argument('obj')
     b.add_argument('out_dir')
@@ -865,6 +1072,10 @@ def main():
         folded(a.out_obj)
         return
 
+    if a.cmd == 'serpentine':
+        serpentine(a.out_obj)
+        return
+
     terrain = Terrain(a.terrain)
 
     loop = gates.read_centerline(a.obj)
@@ -874,37 +1085,47 @@ def main():
     half_road, half_all = a.road / 2, a.road / 2 + a.margin
     s_arc, total = arc_lengths(centre)
 
-    pit = None
-    if not a.no_pit:
-        # outer side of the loop: right of the driving direction when the loop turns left
-        side = -1 if signed_area(centre) > 0 else 1
-        pit = dict(side=side, width=a.pit_width, length=a.pit_length, exit=a.pit_exit,
-                   s0=pick_pit(centre, a.pit_length + RAMP + a.pit_exit, a.pit_at))
-    rows, extra, folds = sections(centre, half_road, half_all, pit)
+    # outer side of the loop: right of the driving direction when the loop turns left
+    side = -1 if signed_area(centre) > 0 else 1
+    if terrain.pits:
+        pits = [dict(side=side, width=a.pit_width, length=p['length'], exit=p.get('exit', RAMP),
+                     exit_line=p.get('exit_line', 0),
+                     s0=s_arc[min(range(len(centre)), key=lambda i: math.dist(centre[i], p['at']))])
+                for p in terrain.pits]
+    elif not a.no_pit:
+        pits = [dict(side=side, width=a.pit_width, length=a.pit_length, exit=a.pit_exit, exit_line=a.exit_line,
+                     s0=pick_pit(centre, a.pit_length + RAMP + a.pit_exit, a.pit_at))]
+    else:
+        pits = []
+    if len(pits) > len(PIT_ROUTES):
+        raise ValueError(f'at most {len(PIT_ROUTES)} pit lanes')
+    rows, extra, folds = sections(centre, half_road, half_all, pits)
     if folds:
         print(f'WARNING: {folds} wall edges fold back - a curve is too tight for the track width; '
               f'widen the curve, narrow --road/--margin or move the pit lane (--pit-at)')
-    pit_full = [pit is not None and e >= pit['width'] - 1 for e in extra]
+    pit_full = [bool(pits) and e >= a.pit_width - 1 for e in extra]
+    terrain.place(rows, half_road)
 
-    sign = None
-    if pit:
+    signs = []
+    for pit in pits:
         i0 = min(range(len(centre)), key=lambda i: abs(s_arc[i] - pit['s0'])) - 1
         r0 = rows[i0]
         o = (r0[3][0] - r0[2][0], r0[3][1] - r0[2][1])
         lo = math.hypot(*o)
-        sign = (r0[4][0] + o[0] / lo * 900, r0[4][1] + o[1] / lo * 900)
+        signs.append((r0[4][0] + o[0] / lo * 900, r0[4][1] + o[1] / lo * 900))
 
     os.makedirs(a.out_dir, exist_ok=True)
     gcentre = gates.resample(loop, a.gate_spacing)
-    pit_gates = None
-    if pit:
-        # no main gate on the pit entry: a car heading into the pit lane would cross it and
-        # be put back on the main route (the original branches split right after the branch gate)
-        g_arc, _ = arc_lengths(gcentre)
-        gcentre = [c for c, sg in zip(gcentre, g_arc)
-                   if not (pit['s0'] < sg < pit['s0'] + RAMP + a.gate_spacing / 2)]
-        g_arc, _ = arc_lengths(gcentre)
-        full = [i for i, f in enumerate(pit_full) if f]
+    g_arc, _ = arc_lengths(gcentre)
+    # no main gate on a pit entry: a car heading into the pit lane would cross it and
+    # be put back on the main route (the original branches split right after the branch gate)
+    gcentre = [c for c, sg in zip(gcentre, g_arc)
+               if not any(p['s0'] < sg < p['s0'] + RAMP + a.gate_spacing / 2 for p in pits)]
+    g_arc, _ = arc_lengths(gcentre)
+    pit_gates = []
+    for pit, route in zip(pits, PIT_ROUTES):
+        end = pit['s0'] + RAMP + pit['length'] + pit['exit']
+        full = [i for i, f in enumerate(pit_full) if f and pit['s0'] < s_arc[i] < end]
         step_n = max(1, round(a.gate_spacing / (total / len(centre))))
         idx = full[step_n // 2::step_n] or full[len(full) // 2:len(full) // 2 + 1]
         lane = pit['width'] - DIVIDER / 2                  # free width beside the divider island
@@ -914,20 +1135,22 @@ def main():
             pts.append(((q[0] + w[0]) / 2, (q[1] + w[1]) / 2, lane - 200))
         pts[0] += (2048 + pit['side'] * LANE_LINE / pts[0][2] * 4096,)
         A = max((k for k, sg in enumerate(g_arc) if sg <= pit['s0']), default=0)
-        B = min((k for k, sg in enumerate(g_arc) if sg >= pit['s0'] + RAMP + pit['length'] + pit['exit']), default=0)
-        if a.exit_line:
-            pts[-1] = pts[-1][:3] + (2048 + pit['side'] * a.exit_line / pts[-1][2] * 4096,)
+        B = min((k for k, sg in enumerate(g_arc) if sg >= end), default=0)
+        if pit['exit_line']:
+            pts[-1] = pts[-1][:3] + (2048 + pit['side'] * pit['exit_line'] / pts[-1][2] * 4096,)
         after = pts[1] if len(pts) > 1 else gcentre[B]
         pts.insert(0, entry_gate(rows, extra, pit_full, gcentre[A - 1], gcentre[A], pts[0][:2], after[:2]))
-        pit_gates = dict(points=pts, width=a.pit_width - 200, after=A, rejoin=B,
-                         route=PIT_ROUTE, repair=len(pts) // 2)
+        pit_gates.append(dict(points=pts, width=a.pit_width - 200, after=A, rejoin=B,
+                              route=route, repair=len(pts) // 2))
         print('pit gate widths:', [round(p[2]) for p in pts])
         print(f'pit lane: {pit["length"]:.0f} units at {pit["s0"]/total:.0%} of the lap, '
               f'{len(pts)} gates, branches off after gate {A}, rejoins at gate {B}')
     gb = gates.make_gates(gcentre, 2 * half_all - 200, pit_gates)
     open(os.path.join(a.out_dir, 'gate.dat'), 'wb').write(gb)
     d = open(a.template, 'rb').read()
-    d = place_nodes(d, hide=not a.keep_scenery, sign=sign, sign_y=terrain.y(*sign) if sign else 0)
+    if terrain.patches:
+        d = paint_textures(d)
+    d = place_nodes(d, hide=not a.keep_scenery, signs=signs, H=terrain.y)
     d = shrink_physic1(d, rows)
     meshes, field = build_visual(rows, extra, pit_full, terrain)
     d = build_physics(d, rows, extra, pit_full, terrain, field)

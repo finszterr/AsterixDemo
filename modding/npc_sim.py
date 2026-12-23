@@ -1,4 +1,4 @@
-"""Rough simulation of the computer drivers on their way through the pit lane of a built track.
+"""Rough simulation of the computer drivers through the pit lanes and around the main route.
 
 usage:  py npc_sim.py <track folder with bana.sfp and gate.dat> [...]
 
@@ -19,12 +19,22 @@ def load(D):
             if len(p)==2: w.add(tuple(p))
     return gates.read_gates(D+'/gate.dat'),[(a,b,(b[0]-a[0]),(b[1]-a[1]),((b[0]-a[0])**2+(b[1]-a[1])**2)) for a,b in w]
 def run(D,runs=25,seed=1,verbose=True):
-    g,W=load(D); A=next(i for i,r in enumerate(g) if r['alt_next']!=255); n=g[A]['alt_next']
+    g,W=load(D); out=[]; m=gates.main_route(g)
+    for A in [i for i,r in enumerate(g) if r['alt_next']!=255]:
+        if verbose: print('pit lane after gate',A)
+        out.append(route(g,W,A,runs,seed,verbose))
+    if verbose: print('main route')
+    out.append(drive(g,W,m[-5:]+m+m[:2],runs,seed,verbose))
+    return out
+def route(g,W,A,runs,seed,verbose):
+    n=g[A]['alt_next']; main=min(r['alt_next'] for r in g)
     ch=[]; k=A
     for _ in range(6): ch.insert(0,k); k=g[k]['prev']
     k=n
-    while k>=n: ch.append(k); k=g[k]['next']
+    while k>=main: ch.append(k); k=g[k]['next']
     for _ in range(3): ch.append(k); k=g[k]['next']
+    return drive(g,W,ch,runs,seed,verbose)
+def drive(g,W,ch,runs,seed,verbose):
     def near(p): return [w for w in W if min(math.dist(p,w[0]),math.dist(p,w[1]))<9000]
     def pd(p,ws):
         b=1e9
@@ -58,7 +68,7 @@ def run(D,runs=25,seed=1,verbose=True):
                 if (x-p[0])*fx+(z-p[2])*fz>=0: i+=1; t=tgt(i) if i<len(ch) else t
             for j in hit: hits[j]+=1
         res[(thr,kl)]=(hits,lo)
-        if verbose: print(thr*23,kl,' '.join(f'{ch[j]}:{hits[j]*100//runs}%/{round(lo[j])}' for j in range(5,len(ch))))
+        if verbose: print(thr*23,kl,' '.join(f'{ch[j]}:{hits[j]*100//runs}%/{round(lo[j])}' for j in range(5,len(ch)) if len(ch)<20 or hits[j]*20>=runs))
     return res
 if __name__=='__main__':
     for D in sys.argv[1:]:

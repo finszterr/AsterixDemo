@@ -39,7 +39,7 @@ def tracks():
 
 def menu_name(name):
     """The game font has upper case letters, digits and a little punctuation."""
-    return re.sub(r'[^A-Z0-9 .\-!]', '', name.upper()).strip()[:20] or 'TRACK'
+    return re.sub(r'[^A-Z0-9 .\-!]', '', name.upper()).strip()[:16] or 'TRACK'   # 10 names fit the patch's 183 bytes
 
 
 def install_all():

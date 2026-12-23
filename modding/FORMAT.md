@@ -108,7 +108,9 @@ lists:           u16 triangle indices, terminated by 0xffff
 ```
 
 Surface types: 11 = road, 12 = grass / terrain, 13 = bridge planks, 14 = green patch (grass?),
-15 = mud, 16 = water, 20 = wall (vertical barrier).
+15 = mud, 16 = water, 20 = wall (vertical barrier). Added by the exe patch `track_surfaces`:
+17 = ice (turning gets stronger and stronger), 18 = speed strip (2.5 s of speed potion), 19 = jump
+(0.9 s in the air, ~4400 units at full speed; no collisions with rocks and barrels meanwhile).
 Floor normals point up (ny < 0); wall normals point away from the road.
 
 ### Verified by in-game tests (catapult race)
@@ -124,6 +126,9 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   still use y = 0 for cars. Slopes up to ~17 % are used in `Brook Hollow`.
 - **Water**: 14 (the original puddles) slows the wheels like grass and splashes: use it for fords.
   16 (the original river) swallows shots with a splash but does not slow cars: use it for ponds.
+- **Visible ground at the height of the floor**: oil slicks and shadows lie at y = 0 of the floor. With
+  the road drawn 15 units higher they sank into the sand. An oil slick is a flat 1200 x 1200 plate,
+  so `track_surfaces` also tilts it with the slope.
 - **Without the patch the game ignores height**: the catapult moves in a plane. The whole drivable surface of the
   original track is at y ≈ 0 (the bridge too); the catapult drove through raised ground.
 - The `GFS_PHYSIC1` mesh (129 vertical quads, a copy of the walls offset by the node position)
@@ -215,7 +220,13 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   "designs/Brook Hollow/terrain.json" --pit-length 5500 --pit-at 0.6 --pit-exit 8000 --exit-line 500`
   (centre line: `py trackgen.py folded <out.obj>`). The oncoming lane lies 5200 beside yours, within
   range of a shot.
-- `npc_sim.py <track folder>` – rough simulation of the computer drivers through the pit lane.
+  Timber Twist: `py trackgen.py build "designs/Timber Twist/centerline.obj" "../tracks/Timber Twist"
+  --terrain "designs/Timber Twist/terrain.json" --road 3200 --margin 650` (centre line: `serpentine`);
+  four lanes side by side with only low logs between them, two pit lanes (routes 186 and 121), ice,
+  speed strips, mud and a jump over a pool, all from the terrain file.
+  Menhir Meadows: `py trackgen.py build "designs/Menhir Meadows/centerline.obj" "../tracks/Menhir Meadows"`.
+- `npc_sim.py <track folder>` – rough simulation of the computer drivers through the pit lanes and
+  around the main route.
 - `../track_selector.pyw` – picks one of the `../tracks/<name>/` folders (bana.sfp, gate.dat,
   data.cp, map.png), copies it into `data/Catapu` and starts the game. New track:
   `trackgen.py build ... "../tracks/<name>"`.

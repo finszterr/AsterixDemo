@@ -61,6 +61,10 @@ track_settings
 more_objects
     Room for 100 rocks, barrels, hay bales and thrown shots on a track instead of 50.
 
+track_surfaces
+    New ground types for custom tracks: ice, speed strips and jump ramps; oil lies on the slope.
+    Needs `hills`.
+
 second_keyboard_pad
     The pad reader (0x44e175) skips player 2 when its pad type equals player 1's
     (`cmp ax, [esi-0x4c]; je end`), so only one keyboard pad ever got input. The jump is NOPed,
@@ -177,7 +181,7 @@ def _key_label_patch():
 # line N (1..9) the track in data\catapN. Left/right on CATAPULT CHASE switches tracks; the item
 # reads "CATAPULT CHASE: <NAME>" and the three track paths (bana.sfp, data.cp, gate.dat) are
 # pointed at the chosen folder. Without catap.txt (or with one line) nothing changes.
-TS_NAMES = 0x45fa00      # file contents (255 bytes + 0)
+TS_NAMES = 0x45fa00      # file contents (183 bytes + 0)
 TS_PTRS = 0x45fc00       # 10 name pointers
 TS_COUNT = 0x45fc28
 TS_SEL = 0x45fc2c
@@ -241,7 +245,7 @@ class _Asm:
         return out, {k: self.org + v for k, v in labels.items()}
 
 
-def _track_select_code(guard=True, fixed=True, join=True, once=True, short=True):
+def _track_select_code(guard=True, fixed=True, join=True, once=True, room=0xb7):
     a = _Asm(TS_CODE)
     # --- load_names: read data\catap.txt into TS_NAMES, split lines into TS_PTRS / TS_COUNT
     a.label('load')
@@ -251,7 +255,7 @@ def _track_select_code(guard=True, fixed=True, join=True, once=True, short=True)
     a('ff15', 0x4600bc)                                 # call CreateFileA
     a('83f8ff'); a.j(0x74, 'load_ret')                  # cmp eax,-1; je
     a('89c6')                                           # mov esi, eax
-    a('6a00'); a('68', TS_READ); a('68ff000000' if short else '68ff010000'); a('68', TS_NAMES); a('56')
+    a('6a00'); a('68', TS_READ); a('68', room); a('68', TS_NAMES); a('56')
     a('ff15', 0x460070)                                 # call ReadFile
     a('56'); a('ff15', 0x46006c)                        # push esi; call CloseHandle
     a('a1', TS_READ)                                    # mov eax, [read]
@@ -349,10 +353,10 @@ def _track_select_patch():
     # earlier releases: crashed with catap.txt (load clobbered eax), then hooked 0x4398c7, which
     # only runs while up is held, then stepped twice per press in 2-player mode; apply upgrades
     # them (RETIRED puts 0x4398c7 back)
-    olds = [_track_select_code(guard=g, fixed=f, join=False, short=False)
+    olds = [_track_select_code(guard=g, fixed=f, join=False, room=0x1ff)
             for g, f in ((False, False), (True, False), (True, True))]
-    olds.append(_track_select_code(once=False, short=False))
-    olds.append(_track_select_code(short=False))          # name buffer of 511 bytes
+    olds.append(_track_select_code(once=False, room=0x1ff))
+    olds += [_track_select_code(room=0xff), _track_select_code(room=0x1ff)]
     assert olds[-1][1]['input'] == labels['input']
     return [
         (0x43e31b, h('e8800cfeff'), b'\xe8' + struct.pack('<i', labels['text'] - (0x43e31b + 5)),
@@ -454,16 +458,18 @@ def _shots_through_walls_patch():
 # pitch +0x42, roll +0x58 (65536 = 360 degrees), +3 bit 1 = rotation changed.
 GH_CODE = 0x45f9a0          # floor height routine (free up to TS_NAMES)
 HF_CODE = 0x45ff2b
+HF_END = 0x45ffea
 SET_POSITION, SPAWN_EFFECT, SPAWN_PROJECTILE = 0x428980, 0x4198e0, 0x417bd0
 HF_MOVE = 0x412757         # the main part is moved sideways only; its height was set in slides and jumps
 HF_CARS = (0x4127c4, 0x4128f1, 0x412bb3)
 HF_SET = (0x414ad6, 0x414b5a,                               # catapult shadows
           0x41863a, 0x418b64, 0x418dfb, 0x419098, 0x41b75b, # shadows of projectiles / loose objects
           0x4199a5)                                         # oil on the ground
-HF_EFFECT = (0x413080, 0x4131a1, 0x418d17)                  # wheel dust, splashes, oil of a barrel
+HF_EFFECT = (0x413080, 0x4131a1)                            # wheel dust and splashes
 
 
-def _hills_patch():
+def _hills_code():
+    """(height code, its labels, main code, its labels)"""
     g = _Asm(GH_CODE)                                 # height(x, z) -> eax, 0 without a floor
     g('ff742408'); g('ff742408')                      # push z; push x
     g.jabs(0xe8, 0x4206e0)                            # find the collision cell -> 0x47d8c0
@@ -494,10 +500,11 @@ def _hills_patch():
     a('833d', TS_SEL); a('00'); a.j(0x74, 'car')      # 0x412757: edi = its object, esi = car data
     a('8b4710'); a('01442408')                        # x += position x
     a('8b4718'); a('01442410')                        # z += position z
-    a('8b86d8000000'); a('8944240c')                  # y = height of a jump (0 or negative)
     a('c644241402')                                   # mode 2: absolute
     a.label('car')                                    # setPosition for a part of a catapult
     a('833d', TS_SEL); a('00'); a.j(0x74, 'set')      # the original track: nothing to do
+    a('8b86d8000000'); a('8944240c')                  # y = height of a jump (0 or negative)
+    a.label('tilt')                                   # (also for oil, see _track_surfaces_patch)
     a('56'); a('8b742408')                            # push esi; esi = node
     a('f60680'); a.j(0x75, 'obj')                     # its object
     a('8b7614')
@@ -538,7 +545,12 @@ def _hills_patch():
     a.label('go')
     a('c3')                                           # jump to the pushed address
     code, labels = a.assemble()
-    assert HF_CODE + len(code) <= 0x460000
+    assert HF_CODE + len(code) <= HF_END
+    return height, glabels, code, labels
+
+
+def _hills_patch():
+    height, glabels, code, labels = _hills_code()
 
     def call(va, target):
         return b'\xe8' + struct.pack('<i', target - (va + 5))
@@ -597,6 +609,98 @@ def _track_settings_patch():
             (VA_PATH, bytes(len(VA_PATH_BYTES)), VA_PATH_BYTES)]
 
 
+# Ground types for custom tracks (see trackgen.py): 17 = ice, 18 = speed strip, 19 = jump. The wheel
+# update (0x412bc0(wheel, car), twice per car and frame) stores the type - 7 at wheel +0x44 (0xff on
+# the road); `surface` runs it, acts on the new types and turns them into road, so the friction
+# table (4 bytes per type at 0x481680) and the sounds never see them.
+#   ice:   the turning speed (car data +0xc4) grows by 4 times itself per second, like a weak oil slick
+#   strip: starts the timer of the speed potion (+0x78 of the car's second block)
+#   jump:  upward speed (+0xf6) and height (+0xd8, negative = up), as when a car is hit; `air` then
+#          moves the car, whose wheels neither touch the ground nor hit objects (`hit`)
+# Oil slicks are flat 1200 x 1200 plates: `oil` tilts them with the slope and lifts them a little.
+SURF_CODE = 0x45fb54        # up to TS_PTRS; TS_NAMES once reached this far
+SURF_OIL = 0x45fab8         # behind TS_NAMES
+SURF_HIT = 0x45faea
+BOOST_TIME = 256000         # 1/102400 s
+JUMP_SPEED = 3600           # units / s; gravity is 8000
+
+
+def _track_surfaces_patch():
+    a = _Asm(SURF_CODE)
+    a.label('surface')
+    a('8b542408'); a('8b12')                          # edx = car data
+    a('8b4c2404')                                     # ecx = wheel
+    a('83bad800000000'); a.j(0x7c, 'off')             # cmp [edx+0xd8], 0; jl: in the air
+    a('ff742408'); a('ff742408')
+    a.jabs(0xe8, 0x412bc0)
+    a('59'); a('5a')                                  # ecx = wheel, edx = car
+    a('8a4144'); a('2c0a'); a('3c02'); a.j(0x77, 'end')
+    a('ff7204'); a('8b12')                            # push second block; edx = car data
+    a('83ea80')                                       # edx += 0x80 (short offsets)
+    a('3c01')
+    a('58')                                           # eax = second block (flags stay)
+    a.j(0x72, 'ice'); a.j(0x74, 'strip')
+    a('66c74276' + struct.pack('<h', -JUMP_SPEED).hex())
+    a('ff4a58')                                       # height = -1
+    a.j(0xeb, 'off')
+    a.label('strip')
+    a('c74078', BOOST_TIME)
+    a.j(0xeb, 'off')
+    a.label('ice')
+    a('8b4244'); a('0faf05', 0x481660)                # turning speed * dt (65536 = 1 s)
+    a('c1f80f')                                       # 2 per second and wheel pair
+    a('014244')
+    a.label('off')
+    a('c64144ff')
+    a.label('end')
+    a('c3')
+    a.label('air')                                    # (car), instead of the oil test 0x412a50
+    a('8b542404'); a('8b0a')
+    a('83e980')
+    a('83795800'); a.j(0x75, 'fly')
+    a.jabs(0xe9, 0x412a50)
+    a.label('fly')
+    a('8a41ac'); a('0a82b0010000'); a.j(0x75, 'end')  # hit cars are moved by 0x412ae0
+    a('6905', 0x481660, 8000); a('c1f810')
+    a('66014176')
+    a('0fbf4176'); a('0faf05', 0x481660); a('c1f810')
+    a('014158'); a.j(0x7c, 'end')
+    a('83615800')                                     # landed
+    a('c3')
+    code, labels = a.assemble()
+    assert SURF_CODE + len(code) <= 0x45fc00, len(code)
+
+    b = _Asm(SURF_HIT)                                # (car): collisions with rocks, barrels...
+    b('8b442404'); b('8b00')
+    b('83b8d800000000'); b.j(0x7c, 'end')
+    b.jabs(0xe9, 0x413220)
+    b.label('end')
+    b('c3')
+    hit, _ = b.assemble()
+    assert SURF_HIT + len(hit) <= VA_CODE
+
+    c = _Asm(SURF_OIL)                                # setPosition of a new effect, ebx = type
+    c('83fb0a'); c.j(0x75, 'other')
+    c('836c240c1e')                                   # y -= 30
+    c('8b442404')                                     # eax = the object of the node
+    c('f60080'); c.j(0x75, 'obj')
+    c('8b4014')
+    c.label('obj')                                    # new objects have no vectors yet: right = x,
+    c('66c740300010'); c('66c740400010')              # forward = z
+    c.jabs(0xe9, _hills_code()[3]['tilt'])
+    c.label('other')
+    c.jabs(0xe9, SET_POSITION)
+    oil, _ = c.assemble()
+    assert SURF_OIL + len(oil) <= SURF_HIT
+
+    call = lambda va, target: b'\xe8' + struct.pack('<i', target - (va + 5))
+    return [(va, call(va, old), call(va, new)) for va, old, new in (
+        (0x4124c5, 0x412bc0, labels['surface']), (0x4124d2, 0x412bc0, labels['surface']),
+        (0x4124ae, 0x412a50, labels['air']), (0x412497, 0x413220, SURF_HIT),
+        (0x41993c, SET_POSITION, SURF_OIL))] + [
+        (SURF_CODE, bytes(len(code)), code), (SURF_HIT, bytes(len(hit)), hit), (SURF_OIL, bytes(len(oil)), oil)]
+
+
 PATCHES = {
     'two_player_without_joystick': [
         # va,       original bytes (call 0x44db70),  patched bytes (mov eax, 1)
@@ -615,6 +719,7 @@ PATCHES = {
     'hills': _hills_patch(),
     'track_settings': _track_settings_patch(),
     'more_objects': _more_objects_patch(),
+    'track_surfaces': _track_surfaces_patch(),
     'distinct_keyboard_schemes': [
         # .text VirtualSize 0x5e718 -> 0x5f000 (the routine lives in the section's zero tail)
         (0x400210, bytes.fromhex('18e70500'), bytes.fromhex('00f00500')),

@@ -81,7 +81,7 @@ def _gate(c, f, width, gate_y=GATE_Y):
 def make_gates(centre, width, pit=None):
     """centre: closed loop of (x, z) game units, centre[0] = start/finish line.
 
-    pit (optional): a branch route like the original repair lanes:
+    pit (optional, or a list of them): a branch route like the original repair lanes:
       dict(points=[(x, z[, width[, racing line 0..4096]]), ...] along the branch, width=...,
            after=index of the main gate
            where it branches off, rejoin=index of the main gate where it joins again,
@@ -91,7 +91,8 @@ def make_gates(centre, width, pit=None):
     Flags as in the original: byte 2 = 1 on the first branch gate, byte 3 = 1 on the repair gate.
     """
     n = len(centre)
-    m = len(pit['points']) if pit else 0
+    pits = pit if isinstance(pit, list) else [pit] if pit else []
+    m = sum(len(p['points']) for p in pits)
     if n < 3 or n + m > 255:
         raise ValueError(f'need 3..255 gates, got {n + m}')
     recs, dist = [], 0
@@ -107,7 +108,9 @@ def make_gates(centre, width, pit=None):
     recs[0]['flags'][0] = 1
     if recs[0]['dist'] > 32767:
         raise ValueError('track too long: lap length / 16 must fit in 16 bits (max ~524000 game units)')
-    if pit:
+    first = n
+    for pit in pits:
+        m = len(pit['points'])
         pts, A, B = pit['points'], pit['after'], pit['rejoin']
         route = pit.get('route', 186)
         widths = [c[2] if len(c) > 2 else pit['width'] for c in pts]
@@ -119,14 +122,15 @@ def make_gates(centre, width, pit=None):
             prv, nxt = chain[k], chain[k + 2]
             r = _gate(c, (nxt[0] - prv[0], nxt[1] - prv[1]), widths[k])
             d += int(math.dist(chain[k], c)) // 16
-            r.update(next=n + k + 1 if k + 1 < m else B, prev=n + k - 1 if k else A, dist=d, route=route,
+            r.update(next=first + k + 1 if k + 1 < m else B, prev=first + k - 1 if k else A, dist=d, route=route,
                      line=round(lines[k]))
             recs.append(r)
-        recs[n]['flags'][2] = 1
-        recs[n + pit.get('repair', m // 2)]['flags'][3] = 1
-        recs[A]['alt_next'], recs[A]['alt_route'] = n, route
+        recs[first]['flags'][2] = 1
+        recs[first + pit.get('repair', m // 2)]['flags'][3] = 1
+        recs[A]['alt_next'], recs[A]['alt_route'] = first, route
         recs[(A - 1) % n]['flags'][4] = 1          # as in the original: 1 on the gate before the branch
-        recs[B]['alt_prev'] = n + m - 1
+        recs[B]['alt_prev'] = first + m - 1
+        first += m
     out = bytearray([len(recs)])
     for r in recs:
         rec = bytearray(64)
@@ -259,7 +263,8 @@ def draw_map(sfp_path, gate_path, cp_path, out_png, width=1000):
     P = lambda x, z: ((x - X0) * sc, H - (z - Z0) * sc)
     im = Image.new('RGB', (width, H), (25, 25, 25))
     dr = ImageDraw.Draw(im)
-    col = {11: (120, 100, 50), 12: (55, 60, 35), 13: (60, 90, 190), 14: (50, 110, 50), 15: (100, 70, 30), 16: (30, 120, 130)}
+    col = {11: (120, 100, 50), 12: (55, 60, 35), 13: (60, 90, 190), 14: (50, 110, 50), 15: (100, 70, 30), 16: (30, 120, 130),
+           17: (190, 225, 240), 18: (240, 140, 30), 19: (170, 120, 200)}
     for t in ph['tris']:
         if t[6] != 20:
             dr.polygon([P(V[i][0], V[i][2]) for i in t[3:6]], fill=col.get(t[6], (90, 90, 90)))
