@@ -164,13 +164,18 @@ Floor normals point up (ny < 0); wall normals point away from the road.
 - Back-to-back walls on one line (normals both ways) did **not** stop the catapult. The original
   track separates lanes with islands 500-900 units thick whose walls face into the island;
   `trackgen.py` builds the pit divider like that (600 units).
-- Shots do check the wall height: with the divider walls ending at the visible fence top
-  (y = -450) and `GFS_PHYSIC1` out of the way, shots fly over it (verified in game). All generated
-  walls end there now; the outer ones used to reach y = -1600 and stopped shots above the fence.
+- Walls and height, from the code (0x420fe0 moves a circle, 0x420da0 picks the wall edges): an edge
+  whose end points are both below the object's own y is skipped. Cars are tested at y = 0, shots at
+  their current height. A shot leaves at ~5000 units/s (plus the car's speed) forward and 1200 up,
+  gravity is 4000 (0x41d360, 0x418130), so it lands after ~5000 units and is lower than 450 for
+  the last part: walls ending at the fence top (-450) stopped shots fired from further away.
+  `trackgen.py` ends all walls at y = -100: cars are held, shots pass until they have nearly
+  landed. Shots that already roll on the ground still bounce off.
 - The computer players drive from gate middle to gate middle. Without a gate on the entry ramp they
   aimed at the divider's end; with one in the middle of the widening part they swung out and hit
   the outer wall. `trackgen.py` (`entry_gate`) picks the point with the gentlest turns that keeps
-  ~850 units from the walls; the exit ramp needs no gate.
+  ~1200 units from the walls; the exit ramp needs no gate. A car's collision radius is 800, so the
+  lane is 3200 wide (2900 beside the divider); with 2400 they scraped the outer fence.
 - The start/finish arch is the `GFS_START` mesh; `trackgen.py` copies it onto the new start line
   (its scene node position alone cannot rotate it) and hides the original.
 

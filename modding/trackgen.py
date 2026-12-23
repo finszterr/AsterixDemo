@@ -6,7 +6,7 @@ usage:
 
   py trackgen.py build <centerline.obj> <out_dir> [--road 3000] [--margin 700]
                        [--step 1500] [--gate-spacing 2500] [--reverse] [--keep-scenery]
-                       [--pit-length 9000] [--pit-width 2400] [--pit-at 0.55] [--no-pit]
+                       [--pit-length 9000] [--pit-width 3200] [--pit-at 0.55] [--no-pit]
         Writes <out_dir>/bana.sfp, gate.dat, data.cp and map.png. Copy the first three
         into data/Catapu (or put it in ../tracks/<name> and use ../track_selector.pyw) to play the track.
 
@@ -41,9 +41,10 @@ GRASS_TEX = (4, 0, 150, 250, 135, 250)  # plain grass
 FENCE_TEX = (4, 0, 124, 244, 8, 120)    # wooden planks
 ROAD_Y, GRASS_Y = -15, 0                # visible heights (+y is down)
 FENCE_H = 450
-WALL_TOP, WALL_BOTTOM = -FENCE_H, 1600  # collision walls reach below the ground and end at the
-                                        # fence top, so shots fly over (original tops: -70..-1579)
-ENTRY_CLEAR = 850                       # room the computer players want beside the pit entry walls
+WALL_TOP, WALL_BOTTOM = -100, 1600      # collision walls reach below the ground; cars are tested at
+                                        # y = 0, shots at their own height, so a low top lets shots
+                                        # pass until they land (original tops: -70..-1579)
+ENTRY_CLEAR = 1200                      # room kept beside the pit entry walls (a car's radius is 800)
 CELL = 8000                             # grass: cells of CELL, split into NEAR_TILE tiles near the
 NEAR_TILE, FAR_TILE = 2000, 4000        # track and FAR_TILE tiles further away (the original ground
 NEAR_DIST = 12000                       # polygons are ~1700 units; big ones flicker)
@@ -621,7 +622,7 @@ def main():
     b.add_argument('--keep-scenery', action='store_true')
     b.add_argument('--no-pit', action='store_true')
     b.add_argument('--pit-length', type=float, default=9000, help='length of the separated pit lane')
-    b.add_argument('--pit-width', type=float, default=2400)
+    b.add_argument('--pit-width', type=float, default=3200)
     b.add_argument('--pit-at', type=float, default=0.55, help='preferred place, fraction of the lap')
     b.add_argument('--template', default=os.path.join(HERE, 'bana_original.sfp'))
     a = ap.parse_args()
