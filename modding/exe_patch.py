@@ -70,6 +70,10 @@ track_items
     whose bana.sfp has the models for them (see items_asm.py). Needs `more_objects`, `hills` and
     `track_surfaces`.
 
+food_menu
+    Christmas menu for the food feast: left/right on FOOD FEAST (main menu, item 1) switches between
+    ORIGINAL and CHRISTMAS (see _food_menu_patch below and christmas_feast.py).
+
 second_keyboard_pad
     The pad reader (0x44e175) skips player 2 when its pad type equals player 1's
     (`cmp ax, [esi-0x4c]; je end`), so only one keyboard pad ever got input. The jump is NOPed,
@@ -714,14 +718,106 @@ def _track_surfaces_patch():
 def _track_items_patch():
     call = lambda va, target: b'\xe8' + struct.pack('<i', target - (va + 5))
     c = items_code
-    return [
-        (0x4002b0, struct.pack('<I', 0x14246), struct.pack('<I', 0x15000)),        # .reloc: size
-        (0x4002cc, struct.pack('<I', 0x42000040), struct.pack('<I', 0xe0000040)),  # and access
+    return RELOC_SECTION + [
         (c.ORG, bytes(len(c.CODE)), c.CODE),
         (0x4140cd, call(0x4140cd, 0x417800), call(0x4140cd, c.RESET)),
         (0x414a11, call(0x414a11, 0x41b590), call(0x414a11, c.UPDATE)),
         (0x41c9ff, call(0x41c9ff, 0x419400), call(0x41c9ff, c.THROW)),
         (0x41ca87, call(0x41ca87, 0x419400), call(0x41ca87, c.THROW)),
+    ]
+
+
+# Food feast: left/right on item 1 of the main menu switches between the original dishes and the
+# Christmas menu. The switch turns the path data\\eating\\bana.sfp into xmas.sfp; the settings come from
+# xmas.asc instead of var.asc, and the list of dishes (0x40d940: 30 entries, entry i = dish i % 18,
+# shuffled afterwards) gets only the dishes of christmas_feast.MENU. The code lies behind the items, in
+# the section that _track_items_patch enlarges (the same two sites are repeated here).
+FM_CODE = 0x4a1980          # up to items_asm.DATA (0x4a1c00)
+FM_DISHES = (0, 12, 13, 7, 6, 11, 5, 14, 9, 17, 16)     # keys of christmas_feast.MENU
+FM_SCENE = 0x4633b0         # "bana" in the path of the scene
+FM_XOR = int.from_bytes(b'bana', 'little') ^ int.from_bytes(b'xmas', 'little')
+FM_ASC = b'data\\eating\\xmas.asc\0'
+FM_NAMES = (b': ORIGINAL\0', b': CHRISTMAS\0')
+RELOC_SECTION = [
+    (0x4002b0, struct.pack('<I', 0x14246), struct.pack('<I', 0x15000)),        # .reloc: size
+    (0x4002cc, struct.pack('<I', 0x42000040), struct.pack('<I', 0xe0000040)),  # and access
+]
+
+
+def _food_menu_patch():
+    sel = FM_CODE                                     # variables and data first, then the code
+    snap = FM_CODE + 4                                # button words when the menu last changed
+    dishes = FM_CODE + 12
+    asc = dishes + len(FM_DISHES)
+    original = asc + len(FM_ASC)
+    christmas = original + len(FM_NAMES[0])
+    text = christmas + len(FM_NAMES[1])               # 48 bytes: "FOOD FEAST: CHRISTMAS"
+    data = bytes(12) + bytes(FM_DISHES) + FM_ASC + FM_NAMES[0] + FM_NAMES[1] + bytes(48)
+    a = _Asm(FM_CODE + len(data))
+    a.label('text')                                   # GetString of the menu item
+    a('ff742404'); a.jabs(0xe8, 0x41efa0); a('59')    # eax = GetString(id); pop ecx
+    a('5657'); a('89c6'); a('bf', text)               # push esi, edi; esi = string; edi = text
+    a('b918000000')                                   # at most 24 characters
+    a.label('t_copy')
+    a('ac'); a('84c0'); a.j(0x74, 't_name')
+    a('aa'); a('49'); a.j(0x75, 't_copy')             # stosb; dec ecx; jnz
+    a.label('t_name')
+    a('be', original)
+    a('833d', sel); a('00'); a.j(0x74, 't_add')
+    a('be', christmas)
+    a.label('t_add')
+    a('ac'); a('aa'); a('84c0'); a.j(0x75, 't_add')
+    a('5f5e'); a('b8', text); a('c3')
+
+    a.label('input')                                  # wasPressed(pad, 0x1000), once per menu frame
+    a('60')
+    a('803d', 0x46fcb4); a('00'); a.jn(0x85, 'i_out')     # page 0?
+    a('803d', 0x46fcb5); a('01'); a.jn(0x85, 'i_out')     # item 1?
+    a('803d', 0x46fcb8); a('01'); a.jn(0x85, 'i_out')     # main menu built?
+    a('833d', 0x4799c0); a('00'); a.jn(0x84, 'i_out')     # menu item objects exist?
+    for button in (0x80, 0x20):                       # left, right
+        a('68', button); a('ff35', 0x46fc5c); a.jabs(0xe8, 0x41fd70); a('83c408')
+        a('84c0'); a.j(0x75, 'i_press')
+    a('31c0'); a('a3', snap); a('a3', snap + 4)       # no new press: forget the last one
+    a.j(0xeb, 'i_out')
+    a.label('i_press')                                # the input runs twice a frame with 2 players
+    a('a1', 0x47de08); a('8b15', 0x47de0c)
+    a('3b05', snap); a.j(0x75, 'i_new')
+    a('3b15', snap + 4); a.j(0x74, 'i_out')
+    a.label('i_new')
+    a('a3', snap); a('8915', snap + 4)
+    a('8335', sel); a('01')                           # xor dword [sel], 1
+    a('8135', FM_SCENE, FM_XOR)                       # bana <-> xmas
+    a.jabs(0xe8, 0x43e2e0)                            # rebuild main menu texts
+    a.label('i_out')
+    a('61'); a.jabs(0xe9, 0x41fd70)
+
+    a.label('settings')                               # read var.asc or xmas.asc
+    a('833d', sel); a('00'); a.j(0x74, 's_plain')
+    a('c705', VA_FORMAT, asc)
+    a.jabs(0xe8, 0x4216b0)
+    a('c705', VA_FORMAT, 0x4621a0)
+    a('c3')
+    a.label('s_plain')
+    a.jabs(0xe9, 0x4216b0)
+
+    a.label('dish')                                   # eax = esi = place in the list -> dish number
+    a('833d', sel); a('00'); a.j(0x74, 'd_out')
+    a('99'); a('b9', len(FM_DISHES)); a('f7f9')       # cdq; idiv ecx
+    a('0fb682', dishes)                               # movzx eax, byte [edx+dishes]
+    a.label('d_out')
+    a('b912000000'); a('c3')                          # replaced: mov ecx, 18
+    code, labels = a.assemble()
+    blob = data + code
+    assert items_code.ORG + len(items_code.CODE) <= FM_CODE and FM_CODE + len(blob) <= 0x4a1c00
+
+    call = lambda va, target: b'\xe8' + struct.pack('<i', target - (va + 5))
+    return RELOC_SECTION + [
+        (FM_CODE, bytes(len(blob)), blob),
+        (0x43e382, call(0x43e382, 0x41efa0), call(0x43e382, labels['text'])),
+        (0x4398d3, call(0x4398d3, 0x41fd70), call(0x4398d3, labels['input'])),
+        (0x40f63e, call(0x40f63e, 0x4216b0), call(0x40f63e, labels['settings'])),
+        (0x40d95a, bytes.fromhex('b912000000'), call(0x40d95a, labels['dish'])),
     ]
 
 
@@ -745,6 +841,7 @@ PATCHES = {
     'more_objects': _more_objects_patch(),
     'track_surfaces': _track_surfaces_patch(),
     'track_items': _track_items_patch(),
+    'food_menu': _food_menu_patch(),
     'distinct_keyboard_schemes': [
         # .text VirtualSize 0x5e718 -> 0x5f000 (the routine lives in the section's zero tail)
         (0x400210, bytes.fromhex('18e70500'), bytes.fromhex('00f00500')),

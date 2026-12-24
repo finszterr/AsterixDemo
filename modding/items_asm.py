@@ -16,6 +16,7 @@ import os
 
 ORG = 0x4a1250            # unused end of the .reloc section, see _track_items_patch
 DATA = 0x4a1c00           # variables, up to 0x4a2000
+END = 0x4a1980            # exe_patch.py keeps the food menu from here up to DATA
 SECOND = 102400
 ITEM_TIME, GIFT_TIME, COOL = 15 * SECOND, 2 * SECOND, 6 * SECOND
 SLEIGH_R, DROP_TIME = 9000, 15 * SECOND
@@ -574,7 +575,7 @@ def main():
     table = 'jmp reset\njmp update\njmp throw\n'
     lines = [ln.split('#')[0].rstrip() for ln in (table + SOURCE).splitlines()]
     code = bytes(ks.asm('\n'.join(ln for ln in lines if ln.strip()), ORG)[0])
-    if ORG + len(code) > DATA:
+    if ORG + len(code) > END:
         raise SystemExit(f'{len(code)} bytes: too long')
     entry, o = [], 0
     for _ in range(3):
@@ -588,7 +589,7 @@ def main():
         f.write('CODE = bytes.fromhex(\n')
         h = code.hex()
         f.write('\n'.join(f"    '{h[i:i + 100]}'" for i in range(0, len(h), 100)) + ')\n')
-    print(f'{len(code)} bytes, room for {DATA - ORG}')
+    print(f'{len(code)} bytes, room for {END - ORG}')
 
 
 if __name__ == '__main__':

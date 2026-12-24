@@ -58,6 +58,10 @@ Primitive types:
 
 Vertex colour `0x80` = neutral (1.0) brightness.
 
+The first byte of the header is the number of parts: `GFS_GROUND` of the food feast has 2, with one
+24-byte bounds entry each at `oe`. `sfp.read_mesh` reads the first part only. Primitive type 15 (food
+feast) is a quad like type 7 with a second UV entry, 32 bytes. The game draws scenes with a depth buffer.
+
 Character models (Asterix, Obelix etc.) use a `01 nn mm 09` variant with u16 fields, bones and
 normals; not decoded yet (not needed for tracks).
 
@@ -230,6 +234,8 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   "christmas"` repaints the textures and adds firs, snowmen, sleigh, snow and items (`christmas.py`);
   the items need the exe patch `track_items`.
   Menhir Meadows: `py trackgen.py build "designs/Menhir Meadows/centerline.obj" "../tracks/Menhir Meadows"`.
+- `christmas_feast.py` – builds the Christmas menu of the food feast (`data/Eating/xmas.sfp`, `xmas.asc`)
+  from the original `bana.sfp` and `var.asc`: textures, dishes, snow. Needs the exe patch `food_menu`.
 - `items_asm.py` - source of that patch; running it writes `items_code.py` (needs the package
   keystone-engine; applying the patch does not).
 - `npc_sim.py <track folder>` – rough simulation of the computer drivers through the pit lanes and
@@ -294,6 +300,16 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   `GFX_SNOW0..3` / `4..7` snow around player 1 / 2 (tiles of 8192 x 8192 that repeat every 1024 in
   height). A collected item floats above the catapult, and is back in its place 6 s after its effect
   has ended. Computer players collect them too.
+- **Food feast menu (`food_menu`):** left/right on FOOD FEAST (main menu, item 1) switches between
+  ORIGINAL and CHRISTMAS. The code is at 0x4a1980, called from the menu text (0x43e382), the menu
+  input (0x4398d3), the settings (0x40f63e) and the list of dishes (0x40d95a). For CHRISTMAS the scene
+  path becomes `data\eating\xmas.sfp` (same length as `bana.sfp`), the settings come from
+  `data\eating\xmas.asc`, and only the 11 dishes of `christmas_feast.MENU` are served.
+- **Dishes of the food feast:** 0x4111f0 sets up 18 dishes (0x74 bytes each from 0x4819c0) with
+  0x411640(number, name, models, plate, tool, 4 animations, ..., crumbs). The models are `GFX_<DISH>1`,
+  `2`, `3`... until one is missing (at most 14), one per finished combination. The list of a match is
+  made at 0x40d940: 30 dishes, `i % 18`, shuffled, the same for all four players. Points, sounds and
+  combinations come from var.asc (`Point`, `Snd`, `Combo` + name).
 - **Movable models:** scene nodes of kind 0x23 (`GFX_`) with the parent WLD_MAIN can be moved with
   0x428980 (position) and 0x428bb0 (rotation); 0x428eb0 finds a node by name. The node pool of the
   race holds 400 KB (~120 bytes a node), meshes are allocated from the heap.
