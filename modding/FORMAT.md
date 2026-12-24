@@ -305,6 +305,10 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   input (0x4398d3), the settings (0x40f63e) and the list of dishes (0x40d95a). For CHRISTMAS the scene
   path becomes `data\eating\xmas.sfp` (same length as `bana.sfp`), the settings come from
   `data\eating\xmas.asc`, and only the 11 dishes of `christmas_feast.MENU` are served.
+- **Program volume (`keep_app_volume`):** the CD volume (config dword +0x20c, 0..127) was set on the
+  mixer line "CD Audio" (0x44cb00, at startup from 0x438db0). Windows Vista and later map that line
+  to the volume of the whole program, so a saved 0 muted the game at every start. The setter does
+  nothing now. The sound effect volume (config +0x208, 0..0xffff) is applied by the game itself.
 - **Dishes of the food feast:** 0x4111f0 sets up 18 dishes (0x74 bytes each from 0x4819c0) with
   0x411640(number, name, models, plate, tool, 4 animations, ..., crumbs). The models are `GFX_<DISH>1`,
   `2`, `3`... until one is missing (at most 14), one per finished combination. The list of a match is

@@ -74,6 +74,13 @@ food_menu
     Christmas menu for the food feast: left/right on FOOD FEAST (main menu, item 1) switches between
     ORIGINAL and CHRISTMAS (see _food_menu_patch below and christmas_feast.py).
 
+keep_app_volume
+    At startup (and from the sound options) the game sets the volume of the mixer line "CD Audio" to
+    the CD volume in ASTERIX.CFG (+0x20c), which is 0 there. Since Windows Vista that line is the
+    volume of the whole program, so every start muted the game in the Windows volume mixer. The
+    setter (0x44cb00) now returns at once; the CD volume slider has no effect any more, and Windows
+    keeps the volume the player sets for the game.
+
 second_keyboard_pad
     The pad reader (0x44e175) skips player 2 when its pad type equals player 1's
     (`cmp ax, [esi-0x4c]; je end`), so only one keyboard pad ever got input. The jump is NOPed,
@@ -842,6 +849,10 @@ PATCHES = {
     'track_surfaces': _track_surfaces_patch(),
     'track_items': _track_items_patch(),
     'food_menu': _food_menu_patch(),
+    'keep_app_volume': [
+        # CD volume setter: fild [esp+4]; push ecx; mov ecx, ... -> mov eax, 1; ret
+        (0x44cb00, bytes.fromhex('db44240451b9'), bytes.fromhex('b801000000c3')),
+    ],
     'distinct_keyboard_schemes': [
         # .text VirtualSize 0x5e718 -> 0x5f000 (the routine lives in the section's zero tail)
         (0x400210, bytes.fromhex('18e70500'), bytes.fromhex('00f00500')),
