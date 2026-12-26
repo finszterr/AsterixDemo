@@ -81,6 +81,12 @@ keep_app_volume
     setter (0x44cb00) now returns at once; the CD volume slider has no effect any more, and Windows
     keeps the volume the player sets for the game.
 
+player_catch_up
+    The computer's catapults get thrust by their distance to the human player: 225, plus 1 for every
+    256 units they are behind (up to 375) or minus 1 for every 256 they are ahead (down to 175); the
+    player always had 220. Now a human player gets the same extra for the distance to the leading
+    catapult, 220 up to 375, and never less than 220. On all tracks, for both players.
+
 second_keyboard_pad
     The pad reader (0x44e175) skips player 2 when its pad type equals player 1's
     (`cmp ax, [esi-0x4c]; je end`), so only one keyboard pad ever got input. The jump is NOPed,
@@ -828,6 +834,36 @@ def _food_menu_patch():
     ]
 
 
+# The player's thrust is limited to 220 at 0x415646 (mov ebx, 220; esi = offset of the car, eax, ecx,
+# edx and edi are free there). The race distance (car + 0x19c, in 16 units) also gives the places.
+CU_CODE = 0x4a1be0 - 64     # behind the food menu, up to items_asm.DATA (0x4a1c00)
+
+
+def _player_catch_up_patch():
+    a = _Asm(CU_CODE)
+    a('a1', 0x46f80c)                                 # eax = first car
+    a('8b8c06', 0x19c)                                # ecx = own distance
+    a('89ca'); a('6a04'); a('5b')                     # edx = largest distance; ebx = 4 cars
+    a.label('car')
+    a('3b90', 0x19c); a.j(0x7d, 'next')
+    a('8b90', 0x19c)
+    a.label('next')
+    a('05', 0x1f8); a('4b'); a.j(0x75, 'car')
+    a('29ca'); a('c1fa04')                            # (leader - own) / 16, as for the computer
+    a('8d9a', 220)                                    # lea ebx, [edx+220]
+    a('81fb', 375); a.j(0x7e, 'end')
+    a('bb', 375)
+    a.label('end')
+    a('c3')
+    code, _ = a.assemble()
+    food = _food_menu_patch()[len(RELOC_SECTION)]
+    assert food[0] + len(food[2]) <= CU_CODE and CU_CODE + len(code) <= 0x4a1c00
+    return RELOC_SECTION + [
+        (CU_CODE, bytes(len(code)), code),
+        (0x415646, bytes.fromhex('bbdc000000'), b'\xe8' + struct.pack('<i', CU_CODE - 0x41564b)),
+    ]
+
+
 PATCHES = {
     'two_player_without_joystick': [
         # va,       original bytes (call 0x44db70),  patched bytes (mov eax, 1)
@@ -849,6 +885,7 @@ PATCHES = {
     'track_surfaces': _track_surfaces_patch(),
     'track_items': _track_items_patch(),
     'food_menu': _food_menu_patch(),
+    'player_catch_up': _player_catch_up_patch(),
     'keep_app_volume': [
         # CD volume setter: fild [esp+4]; push ecx; mov ecx, ... -> mov eax, 1; ret
         (0x44cb00, bytes.fromhex('db44240451b9'), bytes.fromhex('b801000000c3')),

@@ -305,6 +305,11 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   input (0x4398d3), the settings (0x40f63e) and the list of dishes (0x40d95a). For CHRISTMAS the scene
   path becomes `data\eating\xmas.sfp` (same length as `bana.sfp`), the settings come from
   `data\eating\xmas.asc`, and only the 11 dishes of `christmas_feast.MENU` are served.
+- **Thrust and catch-up (`player_catch_up`):** thrust is the first word of the car's second block. The
+  computer (0x41d574) gets 250 + (d - own) / 16, limited to 200..400, minus 25, where d is the race
+  distance (car +0x19c, in 16 units) of the player, or the average of both players (0x47df10). The
+  player's thrust is limited at 0x415646, originally to 220; the patch calls 0x4a1ba0 there, which
+  makes the limit 220 + (leader's distance - own) / 16, at most 375.
 - **Program volume (`keep_app_volume`):** the CD volume (config dword +0x20c, 0..127) was set on the
   mixer line "CD Audio" (0x44cb00, at startup from 0x438db0). Windows Vista and later map that line
   to the volume of the whole program, so a saved 0 muted the game at every start. The setter does
