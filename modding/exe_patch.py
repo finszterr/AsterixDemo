@@ -104,6 +104,7 @@ distinct_keyboard_schemes
     schemes are equal, the player who just changed steps once more in the same direction, and
     with no key pressed player 2 is moved on. The .text VirtualSize is raised to cover it.
 """
+import hashlib
 import struct
 import sys
 
@@ -965,19 +966,35 @@ def state(data, va, orig, new, older=()):
     return 'outdated' if cur in older else 'unknown'
 
 
+# SHA-256 of the exe without patches, and bytes that only earlier versions of the patches changed.
+ORIGINAL_SHA = 'ba6af21c787c2341dfb37346df7895a303e8a1ecd60c4e21cf2077c1d1c8c659'
+LEFTOVERS = [(0x418d18, bytes.fromhex('c40b00')), (0x45fbf8, bytes(7))]
+
+
+def unpatched(data):
+    """The original exe, made from one patched by any earlier version; None when the result is not it."""
+    clean = bytearray(data)
+    sites = [s for patch in PATCHES.values() for s in patch] + RETIRED + LEFTOVERS
+    for va, orig, *_ in sites:
+        clean[offset(va):offset(va) + len(orig)] = orig
+    return clean if hashlib.sha256(clean).hexdigest() == ORIGINAL_SHA else None
+
+
 def main():
     if len(sys.argv) != 3 or sys.argv[1] not in ('apply', 'revert', 'status'):
         sys.exit(__doc__)
     cmd, path = sys.argv[1], sys.argv[2]
     data = bytearray(open(path, 'rb').read())
     if cmd != 'status':
+        data = unpatched(data) or data
         for va, orig, new in RETIRED:
             if state(data, va, orig, new) == 'patched':
                 data[va - BASE:va - BASE + len(orig)] = orig
     for name, sites in PATCHES.items():
         states = {state(data, *s) for s in sites}
         if 'unknown' in states:
-            sys.exit(f'{name}: unexpected bytes - not the known asterixpc.exe, nothing written')
+            sys.exit(f'{name}: unexpected bytes - not the known asterixpc.exe, nothing written; '
+                     'put the original back with: git checkout -- asterixpc.exe')
         if cmd == 'status':
             print(f'{name}: {"/".join(sorted(states))}')
             continue
