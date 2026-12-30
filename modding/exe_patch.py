@@ -87,6 +87,11 @@ player_catch_up
     player always had 220. Now a human player gets the same extra for the distance to the leading
     catapult, 220 up to 375, and never less than 220. On all tracks, for both players.
 
+online_race
+    Races for up to four people over the network, started by play_online.pyw (see net_asm.py). Every
+    computer runs the same race and gets the controls of all players from the launcher; without it
+    the game is unchanged.
+
 second_keyboard_pad
     The pad reader (0x44e175) skips player 2 when its pad type equals player 1's
     (`cmp ax, [esi-0x4c]; je end`), so only one keyboard pad ever got input. The jump is NOPed,
@@ -103,6 +108,7 @@ import struct
 import sys
 
 import items_code
+import net_code
 
 BASE = 0x400000          # image base; .text file offset == RVA for this exe
 
@@ -752,7 +758,9 @@ FM_XOR = int.from_bytes(b'bana', 'little') ^ int.from_bytes(b'xmas', 'little')
 FM_ASC = b'data\\eating\\xmas.asc\0'
 FM_NAMES = (b': ORIGINAL\0', b': CHRISTMAS\0')
 RELOC_SECTION = [
-    (0x4002b0, struct.pack('<I', 0x14246), struct.pack('<I', 0x15000)),        # .reloc: size
+    # .reloc: size in memory; the 12 KB behind the file's part (0x4a2000) are the block of net_asm.py
+    (0x4002b0, struct.pack('<I', 0x14246), struct.pack('<I', 0x18000), [struct.pack('<I', 0x15000)]),
+    (0x400160, struct.pack('<I', 0xa2000), struct.pack('<I', 0xa5000)),        # size of the image
     (0x4002cc, struct.pack('<I', 0x42000040), struct.pack('<I', 0xe0000040)),  # and access
 ]
 
@@ -864,6 +872,36 @@ def _player_catch_up_patch():
     ]
 
 
+# Online race (net_asm.py): the code lies in the unused end of .rsrc, which becomes executable, its
+# variables behind .reloc. Function tables and calls are pointed at it.
+def _online_race_patch():
+    e = net_code.ENTRY
+    call = lambda va, target, op=b'\xe8': op + struct.pack('<i', target - (va + 5))
+    ptr = lambda va: struct.pack('<I', va)
+    calls = [
+        (0x42c236, 0x41f750, 'pace'), (0x4153ad, 0x41fce0, 'begin'), (0x4154c4, 0x420120, 'pad'),
+        (0x415d50, 0x41d400, 'pace_ai'), (0x41922e, 0x4402e0, 'hit'), (0x414838, 0x433de0, 'go'),
+        (0x414c47, 0x42c290, 'pause'), (0x414947, 0x417120, 'results'), (0x414bd1, 0x4150e0, 'cam'),
+        (0x414942, 0x414d80, 'cam_end'), (0x414c28, 0x416580, 'hud'), (0x414c0a, 0x4258a0, 'local')]
+    return RELOC_SECTION + [
+        (0x4002a4, struct.pack('<I', 0x40000040), struct.pack('<I', 0xe0000040)),     # .rsrc: access
+        (net_code.ORG, bytes(len(net_code.CODE)), net_code.CODE),
+        (0x464be4 + 4 * 6, ptr(0x413860), ptr(e['init'])),        # race: set-up, frame, end
+        (0x464c2c + 4 * 6, ptr(0x414770), ptr(e['frame'])),
+        (0x464c74 + 4 * 6, ptr(0x417020), ptr(e['leave'])),
+        (0x464464, ptr(0x4374a0), ptr(e['menu'])),                # frame of the main menu
+        (0x4644c4, ptr(0x4355e0), ptr(e['title'])),               # and of the title screen
+        (0x4154e9, bytes.fromhex('660fb64c065c'), call(0x4154e9, e['steer'], b'\xe9') + b'\x90'),
+        (0x41662c, call(0x41662c, 0x416ee0, b'\xe9'), call(0x41662c, e['icons'], b'\xe9')),
+        (0x4157c9, bytes.fromhex('8a0d540e4800'), call(0x4157c9, e['rumble']) + b'\x90'),
+        (0x42974d, bytes.fromhex('a054d34700'), call(0x42974d, e['vis'])),
+        (0x41629d, bytes.fromhex('a0540e4800'), call(0x41629d, e['near'], b'\xe9')),
+        (0x4162d0, bytes.fromhex('8b9220164800'), call(0x4162d0, e['near_cam']) + b'\x90'),
+        (0x416419, bytes.fromhex('a0540e4800'), call(0x416419, e['near_one'])),
+        (0x4164e5, bytes.fromhex('8a0d540e4800'), call(0x4164e5, e['rumble']) + b'\x90'),
+    ] + [(va, call(va, old), call(va, e[new])) for va, old, new in calls]
+
+
 PATCHES = {
     'two_player_without_joystick': [
         # va,       original bytes (call 0x44db70),  patched bytes (mov eax, 1)
@@ -886,6 +924,7 @@ PATCHES = {
     'track_items': _track_items_patch(),
     'food_menu': _food_menu_patch(),
     'player_catch_up': _player_catch_up_patch(),
+    'online_race': _online_race_patch(),
     'keep_app_volume': [
         # CD volume setter: fild [esp+4]; push ecx; mov ecx, ... -> mov eax, 1; ret
         (0x44cb00, bytes.fromhex('db44240451b9'), bytes.fromhex('b801000000c3')),
@@ -910,8 +949,10 @@ PATCHES = {
 
 
 def offset(va):
-    """File offset: the same as the address, except for .reloc."""
-    return va - BASE if va < 0x48d000 else va - 0x48d000 + 0x72000
+    """File offset: the same as the address, except for .rsrc and .reloc."""
+    if va < 0x48b000:
+        return va - BASE
+    return va - 0x48b000 + 0x70000 if va < 0x48d000 else va - 0x48d000 + 0x72000
 
 
 def state(data, va, orig, new, older=()):

@@ -310,6 +310,28 @@ Floor normals point up (ny < 0); wall normals point away from the road.
   distance (car +0x19c, in 16 units) of the player, or the average of both players (0x47df10). The
   player's thrust is limited at 0x415646, originally to 220; the patch calls 0x4a1ba0 there, which
   makes the limit 220 + (leader's distance - own) / 16, at most 375.
+- **Online race (`online_race`):** `../play_online.pyw` (window), `../net_race.py` (network) and
+  `net_asm.py` (source of the patch, writes `net_code.py`). Lockstep: every computer computes the
+  whole race and gets the same controls for the same frame.
+  - The race uses whole numbers, one random number generator (seed at 0x46c734) and the frame time at
+    0x47deb0; online that is always 3072 (30 ms). Four things depended on the computer and are cut
+    off: the random numbers used by the picture, the camera (steering is sent as a direction on the
+    ground), effects that were only made for objects in the picture (object +0x5a), and whether a
+    sound still plays (0x41922e).
+  - The code lies in the unused end of .rsrc (0x48c300), its variables in memory behind .reloc
+    (0x4a2000, layout in `net_asm.py`). The launcher writes the people, figures, seed, track and then
+    CMD = 1; the hooks in the title and main menu start the race. RING takes the frames, HEAD says
+    how many there are; without a new frame the game only returns to its message loop.
+  - People are cars 0..n-1 (0x480e54 = n, up to 4). Display and camera are made for the own car by
+    moving the pointer to the first car (0x46f80c) while they run.
+  - Network: UDP, port 27816. The host makes a frame every 30 ms from the last controls of everybody
+    and never waits; packets repeat what was not confirmed. The room code holds a random key and the
+    addresses of the host; the router is asked for the port by UPnP, the internet address comes from
+    a STUN server. A person who leaves is driven by the computer (gone flag); when the host is gone,
+    the others finish on their own computers.
+  - The check values of the frames (HASHES) are compared by the host; a difference is shown in the
+    window and written to `play_online.log`.
+  - Everybody needs the same exe and track files; the room compares them before the start.
 - **Program volume (`keep_app_volume`):** the CD volume (config dword +0x20c, 0..127) was set on the
   mixer line "CD Audio" (0x44cb00, at startup from 0x438db0). Windows Vista and later map that line
   to the volume of the whole program, so a saved 0 muted the game at every start. The setter does

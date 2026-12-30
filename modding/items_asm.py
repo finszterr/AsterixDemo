@@ -14,6 +14,8 @@ A collected item spins above its catapult while it works and is back in its plac
 """
 import os
 
+import net_asm
+
 ORG = 0x4a1250            # unused end of the .reloc section, see _track_items_patch
 DATA = 0x4a1c00           # variables, up to 0x4a2000
 END = 0x4a1980            # exe_patch.py keeps the food menu from here up to DATA
@@ -24,6 +26,8 @@ WALNUTS = 16
 
 SOURCE = f"""
 .set ITEMS, {DATA}
+.set NET_VIEW, {net_asm.FIELD['VIEW']}
+.set NET_ON, {net_asm.FIELD['ON']}
 .set ITEMS_END, {DATA + 0x2a0}
 .set NUTS, {DATA + 0x2a0}
 .set SCATTER, {DATA + 0x2e0}
@@ -291,6 +295,7 @@ next_nut:
 snowfall:
     xor esi, esi                    # number of the node; ebx = car
     mov ebx, dword ptr [0x46f80c]
+    add ebx, dword ptr [NET_VIEW]   # online: the car of the player here (0 otherwise)
 flakes:
     cmp dword ptr [SNOW+esi*4], 0
     je update_end
@@ -341,6 +346,8 @@ flakes:
     inc esi
     cmp esi, 4
     jne flakes_more
+    cmp dword ptr [NET_ON], 0       # online: one player per picture
+    jne update_end
     add ebx, 0x1f8
     cmp byte ptr [0x480e54], 1
     jbe update_end
